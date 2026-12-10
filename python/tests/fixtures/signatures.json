@@ -1,0 +1,264 @@
+{
+  "exchange": "2222222222222222222222222222222222222222222222222222222222222222",
+  "messages": [
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa020000393000000000000000000000000000000000603a5d18a30100007b809828176506000000000000000000",
+      "name": "market buy",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 0,
+        "kind": {
+          "type": "market"
+        },
+        "limit_price": 0,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "1ab6fe747d749ab80f9b93cefc3b4286e4a32d3d44ac8ac51446486ef095c483bc6ee20407a6180f2e7dd667532df31ba3cd5731661c910b09c6800748e7d9db",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000139300000000000000101505c18a3010000000000000000000000603a5d18a30100007b809828176506000000000000000000",
+      "name": "rfq sell",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 0,
+        "kind": {
+          "rfq_id": 1800000000001,
+          "type": "rfq"
+        },
+        "limit_price": 0,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "sell",
+        "signature": "8ae74d78f8ffe559f6d0a2f4bef75ced83a1475c68d10361b6e77fcb02021760f4843acd8f31cd612c307529d1af6d6a1ad02b9b22d6be3a8cb4699f52b6b2c8",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b809828176506000000000000000000",
+      "name": "limit buy",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 0,
+        "kind": {
+          "type": "limit"
+        },
+        "limit_price": 9876543,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "3e60f61af0ca10dea6b2e08ac4a286a42b746fef578f45118c7faf0bebf0aa770079d9ed3b8b6640ca7312ffd81d3163c7a90e7a8a067473971b313b8c437c1b",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa020001393000000000000003405489000000000000a0cd87000000000001603a5d18a30100007b809828176506000000000000000000",
+      "name": "reduce-only stop",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 0,
+        "kind": {
+          "above": false,
+          "trigger_price": 9000000,
+          "type": "trigger"
+        },
+        "limit_price": 8900000,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": true,
+        "side": "sell",
+        "signature": "c40a4765f4565b985da642f7148adac63fcae6d0daf6818b840a34b83cfa52eb8e2137321993c925b066c04b432fb44b457079e4befbcb483b768d506c5ad697",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000039300000000000000102505c18a30100003fb496000000000000603a5d18a30100007b8098281765060015cd5b0700000000",
+      "name": "isolated rfq buy",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 123456789,
+        "kind": {
+          "rfq_id": 1800000000002,
+          "type": "rfq"
+        },
+        "limit_price": 9876543,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "7454a080fad0243e2536a94f35153babce093b045d3b75a24fa47bf10a2761c1d31a5c3ebcd8d195eaa66010b870eb1ae1351b56e28c4e6a304d169bcd7e0e57",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000039300000000000000103505c18a30100003fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d6120000000000",
+      "name": "isolated rfq buy with slippage margin",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 123456789,
+        "kind": {
+          "rfq_id": 1800000000003,
+          "type": "rfq"
+        },
+        "limit_price": 9876543,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "cf6015eda2503e581239f3ecba04d9d690415ef2aecffad8298e3b3dd549552549fd4d2360eb7ac99c2df5d8ab7c396b71895d14191ea0339028dd080b8da98f",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "slippage_margin": 1234567
+      },
+      "tag": "arch-perps/order/v2"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0100f40100000000000000505c18a3010000",
+      "name": "rfq request",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "lots": 500,
+        "market": 1,
+        "nonce": 1800000000000,
+        "signature": "7e73a054c56f1f439c83f049ef3d7d2bd0fa6687fac884d7e7326996470878f3898740f6386bf7442e447ef16bc45f56d217eaf37379f4bfdff51ccb819c547c",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/rfq/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa2a00000000000000",
+      "name": "cancel",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "order_id": 42,
+        "signature": "8ab64376734b4969780bda6cb1cfafdfb98fb8d94d78edbf2d9d455f8ce1e128f319d31b7981ad71aa0c121d2a81a91557beb546d8d9836932f3bc86dd2d7777",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/cancel/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa603a5d18a3010000",
+      "name": "auth",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "expires_at_ms": 1800000060000,
+        "signature": "71f8c84e0f874e339188e9ca1915c72117c04d49881c84929fa44e41caf794493d71a06eaf02e11a194a59336a80d6d79a03c8e25be5fd00897e566abdc71d31",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/auth/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa020040787d01000000007c80982817650600",
+      "name": "add margin",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "delta": 25000000,
+        "market": 2,
+        "nonce": 1800000000000124,
+        "signature": "dc65fdbf3996365c6caf71e904c3ea140c55fac53bac2239d1b998cfe3a7538eb5623563f5ac3cf1e908f4853130681b03cce0b00c5c572adf4b7541b9d9e2b2",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/margin/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200c08782feffffffff7d80982817650600",
+      "name": "remove margin",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "delta": -25000000,
+        "market": 2,
+        "nonce": 1800000000000125,
+        "signature": "68ab8159f9285809e533e28f68bcb7f6e088accb34ec4a0e2bf93854ecf9ead7c3903dbb64fde5927ce16ade49d17a3f3691f6f997e10ff460b98c505761fcc2",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/margin/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200ee0200007e80982817650600",
+      "name": "set leverage",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "leverage_x100": 750,
+        "market": 2,
+        "nonce": 1800000000000126,
+        "signature": "a5e7b57398b493e7afa8695956715d8f0aaf63c6c62c34af3acf96374804360a16a4cbf78fc4c9cb129d54edf9c4b3771dec8addc4648b2119d881117ea345d1",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/leverage/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b809828176506000000000000000000a037a00000000000c06e8f0000000000",
+      "name": "limit buy with exits",
+      "signed": {
+        "order": {
+          "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "expires_at_ms": 1800000060000,
+          "isolated_margin": 0,
+          "kind": {
+            "type": "limit"
+          },
+          "limit_price": 9876543,
+          "lots": 12345,
+          "market": 2,
+          "nonce": 1800000000000123,
+          "reduce_only": false,
+          "side": "buy"
+        },
+        "signature": "7d651dcd0d96ca815e8ea1558b33dbad302a96de16d995dbe0ff1f4d81fcdacef8cd4cecfbdb4fd6e1dff4aae06100409ee8e481ef9da8ad32b22f154355205f",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "stop_loss": 9400000,
+        "take_profit": 10500000
+      },
+      "tag": "arch-perps/order-with-exits/v1"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d6120000000000a037a00000000000c06e8f0000000000",
+      "name": "isolated limit buy with exits and slippage margin",
+      "signed": {
+        "order": {
+          "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "expires_at_ms": 1800000060000,
+          "isolated_margin": 123456789,
+          "kind": {
+            "type": "limit"
+          },
+          "limit_price": 9876543,
+          "lots": 12345,
+          "market": 2,
+          "nonce": 1800000000000123,
+          "reduce_only": false,
+          "side": "buy",
+          "slippage_margin": 1234567
+        },
+        "signature": "41ef84d2fe23ab79d438ec1fb28a745012989575a48281c9e9cd327a7be6f5aa67d68e1f4d87aa078d5b5115e1143fd3d5a8956adca1459c6456e3ae0ca2b47e",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "stop_loss": 9400000,
+        "take_profit": 10500000
+      },
+      "tag": "arch-perps/order-with-exits/v2"
+    }
+  ],
+  "public_key": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+  "secret_key": "1111111111111111111111111111111111111111111111111111111111111111"
+}

@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "lib": ["ES2022"], "types": [], "strict": true,
+    "exactOptionalPropertyTypes": true, "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true, "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true, "noUnusedParameters": true, "verbatimModuleSyntax": true,
+    "isolatedModules": true, "esModuleInterop": true, "skipLibCheck": true, "noEmit": true
+  },
+  "include": ["src/**/*.ts"], "exclude": ["src/**/*.test.ts"]
+}

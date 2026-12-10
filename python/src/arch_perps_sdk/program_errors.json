@@ -1,0 +1,332 @@
+{
+  "PERPS": {
+    "decodes_with_logs": true,
+    "errors": {
+      "0": {
+        "code": 0,
+        "name": "InstructionDecodeFailed",
+        "message": "instruction_decode_failed"
+      },
+      "1": {
+        "code": 1,
+        "name": "AccountMissing",
+        "message": "account_missing"
+      },
+      "2": {
+        "code": 2,
+        "name": "SignerMissing",
+        "message": "signer_missing"
+      },
+      "3": {
+        "code": 3,
+        "name": "AccountNotWritable",
+        "message": "account_not_writable"
+      },
+      "4": {
+        "code": 4,
+        "name": "AccountOwnerMismatch",
+        "message": "account_owner_mismatch"
+      },
+      "5": {
+        "code": 5,
+        "name": "AccountDataInvalid",
+        "message": "account_data_invalid"
+      },
+      "6": {
+        "code": 6,
+        "name": "DiscriminatorMismatch",
+        "message": "discriminator_mismatch"
+      },
+      "7": {
+        "code": 7,
+        "name": "AlreadyInitialized",
+        "message": "already_initialized"
+      },
+      "8": {
+        "code": 8,
+        "name": "PdaMismatch",
+        "message": "pda_mismatch"
+      },
+      "9": {
+        "code": 9,
+        "name": "SystemProgramMismatch",
+        "message": "system_program_mismatch"
+      },
+      "10": {
+        "code": 10,
+        "name": "TokenProgramMismatch",
+        "message": "token_program_mismatch"
+      },
+      "11": {
+        "code": 11,
+        "name": "CpiFailed",
+        "message": "cpi_failed"
+      },
+      "12": {
+        "code": 12,
+        "name": "ClockInvalid",
+        "message": "clock_invalid"
+      },
+      "13": {
+        "code": 13,
+        "name": "MathOverflow",
+        "message": "math_overflow"
+      },
+      "14": {
+        "code": 14,
+        "name": "SameAccount",
+        "message": "same_account"
+      },
+      "20": {
+        "code": 20,
+        "name": "AdminMismatch",
+        "message": "admin_mismatch"
+      },
+      "21": {
+        "code": 21,
+        "name": "OperatorMismatch",
+        "message": "operator_mismatch"
+      },
+      "22": {
+        "code": 22,
+        "name": "OwnerMismatch",
+        "message": "owner_mismatch"
+      },
+      "23": {
+        "code": 23,
+        "name": "ExchangeMismatch",
+        "message": "exchange_mismatch"
+      },
+      "24": {
+        "code": 24,
+        "name": "MintInvalid",
+        "message": "mint_invalid"
+      },
+      "25": {
+        "code": 25,
+        "name": "VaultInvalid",
+        "message": "vault_invalid"
+      },
+      "26": {
+        "code": 26,
+        "name": "ConfigInvalid",
+        "message": "config_invalid"
+      },
+      "27": {
+        "code": 27,
+        "name": "Paused",
+        "message": "paused"
+      },
+      "40": {
+        "code": 40,
+        "name": "ZeroAmount",
+        "message": "zero_amount"
+      },
+      "41": {
+        "code": 41,
+        "name": "InsufficientBalance",
+        "message": "insufficient_balance"
+      },
+      "42": {
+        "code": 42,
+        "name": "WithdrawSeqMismatch",
+        "message": "withdraw_seq_mismatch"
+      },
+      "43": {
+        "code": 43,
+        "name": "NoWithdrawRequest",
+        "message": "no_withdraw_request"
+      },
+      "44": {
+        "code": 44,
+        "name": "WithdrawNotReady",
+        "message": "withdraw_not_ready"
+      },
+      "60": {
+        "code": 60,
+        "name": "SettleSeqMismatch",
+        "message": "settle_seq_mismatch"
+      },
+      "61": {
+        "code": 61,
+        "name": "SettleNotZeroSum",
+        "message": "settle_not_zero_sum"
+      },
+      "62": {
+        "code": 62,
+        "name": "SettleAccountCount",
+        "message": "settle_account_count"
+      },
+      "63": {
+        "code": 63,
+        "name": "SettleEmpty",
+        "message": "settle_empty"
+      },
+      "64": {
+        "code": 64,
+        "name": "SettleAccountOrder",
+        "message": "settle_account_order"
+      },
+      "70": {
+        "code": 70,
+        "name": "AgentInvalid",
+        "message": "agent_invalid"
+      },
+      "71": {
+        "code": 71,
+        "name": "AgentExpiryInvalid",
+        "message": "agent_expiry_invalid"
+      },
+      "72": {
+        "code": 72,
+        "name": "AgentRegistryFull",
+        "message": "agent_registry_full"
+      }
+    }
+  },
+  "SYSTEM": {
+    "decodes_with_logs": true,
+    "errors": {
+      "0": {
+        "code": 0,
+        "name": "AccountAlreadyInUse",
+        "message": "an account with the same address already exists"
+      },
+      "1": {
+        "code": 1,
+        "name": "ResultWithNegativeLamports",
+        "message": "account does not have enough ARCH to perform the operation"
+      },
+      "2": {
+        "code": 2,
+        "name": "InvalidProgramId",
+        "message": "cannot assign account to this program id"
+      },
+      "3": {
+        "code": 3,
+        "name": "InvalidAccountDataLength",
+        "message": "cannot allocate account data of this length"
+      },
+      "4": {
+        "code": 4,
+        "name": "MaxSeedLengthExceeded",
+        "message": "length of requested seed is too long"
+      },
+      "5": {
+        "code": 5,
+        "name": "AddressWithSeedMismatch",
+        "message": "provided address does not match addressed derived from seed"
+      },
+      "6": {
+        "code": 6,
+        "name": "NonceAlreadyAdvanced",
+        "message": "nonce was already advanced in this block"
+      }
+    }
+  },
+  "TOKEN": {
+    "decodes_with_logs": true,
+    "errors": {
+      "0": {
+        "code": 0,
+        "name": "NotRentExempt",
+        "message": "Lamport balance below rent-exempt threshold"
+      },
+      "1": {
+        "code": 1,
+        "name": "InsufficientFunds",
+        "message": "Insufficient funds"
+      },
+      "2": {
+        "code": 2,
+        "name": "InvalidMint",
+        "message": "Invalid Mint"
+      },
+      "3": {
+        "code": 3,
+        "name": "MintMismatch",
+        "message": "Account not associated with this Mint"
+      },
+      "4": {
+        "code": 4,
+        "name": "OwnerMismatch",
+        "message": "Owner does not match"
+      },
+      "5": {
+        "code": 5,
+        "name": "FixedSupply",
+        "message": "Fixed supply"
+      },
+      "6": {
+        "code": 6,
+        "name": "AlreadyInUse",
+        "message": "Already in use"
+      },
+      "7": {
+        "code": 7,
+        "name": "InvalidNumberOfProvidedSigners",
+        "message": "Invalid number of provided signers"
+      },
+      "8": {
+        "code": 8,
+        "name": "InvalidNumberOfRequiredSigners",
+        "message": "Invalid number of required signers"
+      },
+      "9": {
+        "code": 9,
+        "name": "UninitializedState",
+        "message": "State is uninitialized"
+      },
+      "10": {
+        "code": 10,
+        "name": "NativeNotSupported",
+        "message": "Instruction does not support native tokens"
+      },
+      "11": {
+        "code": 11,
+        "name": "NonNativeHasBalance",
+        "message": "Non-native account can only be closed if its balance is zero"
+      },
+      "12": {
+        "code": 12,
+        "name": "InvalidInstruction",
+        "message": "Invalid instruction"
+      },
+      "13": {
+        "code": 13,
+        "name": "InvalidState",
+        "message": "State is invalid for requested operation"
+      },
+      "14": {
+        "code": 14,
+        "name": "Overflow",
+        "message": "Operation overflowed"
+      },
+      "15": {
+        "code": 15,
+        "name": "AuthorityTypeNotSupported",
+        "message": "Account does not support specified authority type"
+      },
+      "16": {
+        "code": 16,
+        "name": "MintCannotFreeze",
+        "message": "This token mint cannot freeze accounts"
+      },
+      "17": {
+        "code": 17,
+        "name": "AccountFrozen",
+        "message": "Account is frozen"
+      },
+      "18": {
+        "code": 18,
+        "name": "MintDecimalsMismatch",
+        "message": "The provided decimals value different from the Mint decimals"
+      },
+      "19": {
+        "code": 19,
+        "name": "NonNativeNotSupported",
+        "message": "Instruction does not support non-native tokens"
+      }
+    }
+  }
+}
