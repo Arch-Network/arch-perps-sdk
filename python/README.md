@@ -30,7 +30,7 @@ async def main():
         indexer_rpc=os.environ["ARCH_INDEXER_RPC_URL"],
         indexer_rest=os.environ["ARCH_INDEXER_REST_URL"],
         perps_url="https://perps.arch.network",
-        stream_url="wss://perps.arch.network/v1/ws",
+        stream_url="wss://perps.arch.network/v2/ws",
     ) as sdk:
         owner = os.environ["ARCH_OWNER_PUBLIC_KEY"]
         markets = await sdk.markets()
@@ -67,20 +67,17 @@ The wallet integration owns signing; a perp agent is not an owner wallet signer.
 For an existing funded account, add a key without replacing its browser agent:
 
 ```python
-await sdk.register_agent(owner, agent.public_key, owner_wallet_signer)
-grants = await sdk.agents(owner)
-if not grants["ready"] or not any(
-    grant["public_key"] == agent.public_key and grant["authorized"]
-    for grant in grants["agents"]
-):
-    raise RuntimeError("Engine has not adopted the grant yet; retry the agents read")
+await sdk.approve_api_key(owner, agent.public_key, owner_wallet_signer)
+keys = await sdk.api_keys(owner)
+print(keys["keys"])
 ```
 
-`owner_wallet_signer` is your wallet callback described above. Registration defaults to thirty
-days; `expires_at` accepts an RFC 3339 timestamp at whole-second precision within the next thirty
-days. Agent listing needs an engine deployment with `GET /v1/agents` support. For a new account,
-fund it first as shown below. The owner signs grants and transfers; agents sign trades and cannot
-withdraw.
+`owner_wallet_signer` is your wallet callback described above. Approvals default to thirty days
+from the engine's clock. Pass `valid_until=None` for a key
+that stays approved until revoked, an RFC 3339 `valid_until` for a fixed end, or `lifetime_ms`
+for a duration; do not combine these options. API-key changes are owner-signed messages held
+by the engine and return its key view, without a chain transaction. For a new account, fund it
+first. Agents sign trades and cannot withdraw.
 
 ## Place, cancel, and close
 
@@ -128,7 +125,7 @@ filled. Inspect each batch outcome. For isolated orders, pass `margin={"mode": "
 ## Fund, withdraw, and revoke
 
 Funding creates a missing perps account and sets or replaces its legacy trading key. For an
-additional key on a funded account, use `register_agent` instead of funding again.
+additional key on a funded account, use `approve_api_key` instead of funding again.
 
 ```python
 preview = await sdk.preview_fund(owner, "10", agent.public_key)
@@ -145,10 +142,10 @@ await sdk.withdraw(owner, "1", owner_wallet_signer)
 Revoke an agent without removing existing orders or positions:
 
 ```python
-await sdk.revoke_agent(owner, agent.public_key, owner_wallet_signer)
+await sdk.revoke_api_key(owner, agent.public_key, owner_wallet_signer)
 ```
 
-Confirm engine adoption of authorization changes through `agents`. The delayed exit path is also
+Read `api_keys` to inspect current approvals. The delayed exit path is also
 available through `request_exit`, `cancel_exit`, and `execute_exit`.
 
 ## Other operations
@@ -159,12 +156,13 @@ arguments and keyword options instead of request objects. `sdk.perps` is an alia
 | Operations | Python methods |
 | --- | --- |
 | Market data | `markets`, `day_volume`, `day_change`, `candles`, `funding_history`, `market_trades`, `funding_seconds_left` |
-| Account data | `account`, `portfolio`, `agents`, `fills`, `order_history`, `funding_payments`, `trading_history` |
-| Agent authority | `create_agent`, `register_agent`, `revoke_agent`, `enable_trading` (sets the legacy key) |
+| Account data | `account`, `portfolio`, `api_keys`, `fills`, `order_history`, `funding_payments`, `trading_history` |
+| Agent authority | `create_agent`, `approve_api_key`, `revoke_api_key`, `enable_trading` (sets the legacy key) |
 | Orders and positions | `place_order`, `trade`, `request_quote`, `cancel_order`, `cancel_all`, `close_all`, `reverse` |
+| Builder fees | `builders`, `approve_builder_fee`, `builder_earnings` |
 | Risk and exits | `set_tp_sl`, `move_tp_sl`, `adjust_margin`, `set_leverage` |
 | Wallet collateral | `fund_sources`, `preview_fund`, `fund`, `withdraw`, `request_exit`, `cancel_exit`, `execute_exit` |
-| Live prices | `stream_prices`, `merge_prices`, `with_prices`, `prices_cover` |
+| Live prices | `stream_prices`, `merge_prices`, `with_prices`, `prices_cover`, `maker_quotes`, `stream_maker_quotes` |
 
 `stream_prices()` is an async iterator. Reconnect explicitly after a stream error. Merge updates
 with `sdk.merge_prices(held, update)` and apply them with `sdk.with_prices(markets, held)`.
@@ -200,3 +198,35 @@ python -m build
 Tests include Rust signature vectors, TypeScript math/read/history/transaction fixtures, mocked
 wallet and engine failure paths, streams, and an isolated wheel installation. Both public SDKs
 are maintained manually; test CI checks them independently. Publishing is a separate step.
+
+## V2 migration
+
+All engine HTTP requests use `/v2/*`; configure WebSockets at `/v2/ws`. Point `perps_url` to the
+engine directly: the Arch Prime frontend proxy currently exposes only some v2 routes.
+
+The original `agents`, `register_agent`, and `revoke_agent` methods were replaced by `api_keys`,
+`approve_api_key`, and `revoke_api_key`. The browser's legacy chain agent still uses
+`enable_trading` or funding; `api_keys` reports it separately as `browser`.
+`portfolio["agent_authorized"]` reports that legacy slot.
+
+Market summaries contain `bid` and `ask` and no `tiers`. RFQs are priced in one request; there
+is no polling or automatic re-quoting. `math.tiers_up_to` was removed, and notional sizing
+results no longer have the old `bound` field. Build a size-specific indicative price source:
+
+```python
+from arch_perps_sdk import math
+
+snapshot = await sdk.maker_quotes(market["id"])
+prices = math.maker_order_prices(market, snapshot)
+price = math.quoted_price(market, "buy", "0.001", prices)
+```
+
+Pass this source to `math.quoted_size_for_notional`, `math.max_market_size`, `math.order_fit`,
+and `math.slippage_percent`. Without a source, helpers that need size-specific prices report
+no price. Indicative curves use the backend's floating-point model; amounts, margins, and
+signed order units use exact integer/rational arithmetic.
+
+For optional builder fees, construct the SDK with `builder={"address": builder_address,
+"fee_ppm": 100}`. The owner must first call `await sdk.approve_builder_fee(owner,
+builder_address, 100, owner_wallet_signer)`. Every signed order then names that builder and
+fee, in addition to the exchange fee. Approve `0` to revoke a builder's approval.

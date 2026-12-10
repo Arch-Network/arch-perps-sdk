@@ -60,10 +60,10 @@ async def test_typescript_read_parity(environment, name):
 
 async def test_agent_owner_binding_and_malformed_markets(environment):
     sdk, state = environment
-    state["raw"]["/v1/agents"]["account"] = "ff" * 32
-    with pytest.raises(ReadError, match="requested owner"):
-        await sdk.agents(state["owner"])
-    state["raw"]["/v1/markets"][0]["lots_per_unit"] = 3
+    state["raw"]["/v2/api-keys"]["account"] = "ff" * 32
+    with pytest.raises(ReadError, match="another owner"):
+        await sdk.api_keys(state["owner"])
+    state["raw"]["/v2/markets"][0]["lots_per_unit"] = 3
     with pytest.raises(ReadError) as error:
         await sdk.markets()
     assert error.value.kind == "malformed-response"

@@ -160,7 +160,7 @@ async def wallet_environment():
                 200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}
             )
         state["engine_calls"].append(request)
-        if request.url.path == "/v1/info":
+        if request.url.path == "/v2/info":
             return httpx.Response(
                 200,
                 json={
@@ -170,7 +170,7 @@ async def wallet_environment():
                     "operator": FIXTURE["operator"],
                 },
             )
-        if request.url.path == "/v1/withdraw":
+        if request.url.path == "/v2/withdraw":
             state["sent"].append(json.loads(request.content)["transaction"])
             if state["withdraw_error"]:
                 return httpx.Response(
@@ -202,11 +202,10 @@ async def wallet_environment():
     await client.aclose()
 
 
-async def test_register_revoke_and_delayed_exit_instructions(wallet_environment):
+async def test_browser_agent_and_delayed_exit_instructions(wallet_environment):
     sdk, state, signer = wallet_environment
     for operation, tag, args in [
-        (sdk.register_agent, 10, (OWNER.hex(), AGENT.public_key, signer)),
-        (sdk.revoke_agent, 11, (OWNER.hex(), AGENT.public_key, signer)),
+        (sdk.enable_trading, 3, (OWNER.hex(), AGENT.public_key, signer)),
         (sdk.request_exit, 6, (OWNER.hex(), "1", signer)),
         (sdk.cancel_exit, 7, (OWNER.hex(), signer)),
         (sdk.execute_exit, 8, (OWNER.hex(), signer)),
@@ -216,7 +215,7 @@ async def test_register_revoke_and_delayed_exit_instructions(wallet_environment)
         transaction = state["sent"][-1]
         assert transaction["message"]["instructions"][-1]["data"][0] == tag
         assert transaction["message"]["instructions"][0]["data"] == [9, 0, 0, 0]
-    assert len(state["wallet_calls"]) == 5
+    assert len(state["wallet_calls"]) == 4
 
 
 async def test_wallet_funding_revalidates_handle_and_state(wallet_environment):
@@ -290,7 +289,7 @@ async def test_confirmation_timeout_keeps_uncertain_outcome(wallet_environment):
     sdk, state, signer = wallet_environment
     state["processed"] = False
     with pytest.raises(TransactionError) as error:
-        await sdk.register_agent(OWNER.hex(), AGENT.public_key, signer)
+        await sdk.enable_trading(OWNER.hex(), AGENT.public_key, signer)
     assert error.value.detail["outcome"] == "unknown"
     assert len(state["sent"]) == 1
 

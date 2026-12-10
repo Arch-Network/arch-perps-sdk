@@ -38,7 +38,7 @@ class Socket:
 async def test_price_updates_are_decimal_and_monotonic(environment):
     sdk, state = environment
     markets = await sdk.markets()
-    wire = copy.deepcopy(state["raw"]["/v1/markets"][0])
+    wire = copy.deepcopy(state["raw"]["/v2/markets"][0])
     wire["mark_at_ms"] += 1000
     socket = Socket(
         [json.dumps({"type": "ack"}), json.dumps({"type": "prices", "markets": [wire]})]

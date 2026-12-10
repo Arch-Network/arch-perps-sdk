@@ -262,11 +262,8 @@ export function perpsOrderSize(market: PerpsMarket, typed: string): PerpsSizeChe
 }
 
 export type PerpsNotionalSizeCheck =
-  /**
-   * `size` is the most whole lots the notional buys at `price`, the price it was counted at. `bound` is what kept it
-   * from more: the `lot`, or a maker `tier` it fills whole because the next tier's price buys no more.
-   */
-  | { readonly ok: true; readonly size: string; readonly price: string; readonly bound: "lot" | "tier" }
+  /** `size` is the most whole lots the notional buys at `price`, the price it was counted at. */
+  | { readonly ok: true; readonly size: string; readonly price: string }
   /**
    * `malformed`: no non-negative decimal. `zero`: under one atom of the collateral. `below-lot`: under one lot's value.
    * `above-max`: more than the market's largest order. `no-price`: no price to count it at.
@@ -280,9 +277,9 @@ function notionalAtoms(notional: string, units: MarketUnits): { readonly ok: tru
   return atoms === 0n ? { ok: false, reason: "zero" } : { ok: true, atoms };
 }
 
-function notionalSize(lots: bigint, price: string, units: MarketUnits, maxOrderLots: bigint, bound: "lot" | "tier"): PerpsNotionalSizeCheck {
+function notionalSize(lots: bigint, price: string, units: MarketUnits, maxOrderLots: bigint): PerpsNotionalSizeCheck {
   if (lots === 0n) return { ok: false, reason: "below-lot" };
-  return lots > maxOrderLots ? { ok: false, reason: "above-max" } : { ok: true, size: sizeOfLots(lots, units), price, bound };
+  return lots > maxOrderLots ? { ok: false, reason: "above-max" } : { ok: true, size: sizeOfLots(lots, units), price };
 }
 
 /**
@@ -295,34 +292,57 @@ export function perpsSizeForNotional(market: PerpsMarket, notional: string, pric
   const typed = notionalAtoms(notional, units);
   if (!typed.ok) return typed;
   const perLot = price === null ? 0n : priceOrThrow(price, units);
-  return price === null || perLot <= 0n ? { ok: false, reason: "no-price" } : notionalSize(typed.atoms / perLot, price, units, maxOrderLots, "lot");
+  return price === null || perLot <= 0n ? { ok: false, reason: "no-price" } : notionalSize(typed.atoms / perLot, price, units, maxOrderLots);
+}
+
+/** The maker curve's price for any whole-lot size up to `maxSize` (`perpsMakerOrderPrices`). */
+export interface PerpsOrderPrices {
+  readonly maxSize: string;
+  readonly midpoint: string;
+  readonly priceAt: (side: PerpsSide, size: string) => string | null;
+  readonly bounds: (side: PerpsSide, from: bigint, to: bigint) => { readonly low: string; readonly high: string } | null;
+}
+
+/** A rounded curve can have downward steps in cost. Search larger sizes first, skipping only provably unaffordable ranges. */
+function curveLots(cap: bigint, fits: (lots: bigint) => boolean, couldFit: (low: bigint, high: bigint) => boolean): bigint {
+  function search(low: bigint, high: bigint): bigint {
+    if (high < low || !couldFit(low, high)) return 0n;
+    if (fits(high)) return high;
+    if (high === low) return 0n;
+    const mid = (low + high) / 2n;
+    const upper = search(mid + 1n, high - 1n);
+    return upper === 0n ? search(low, mid) : upper;
+  }
+  return search(1n, cap);
 }
 
 /**
- * `perpsSizeForNotional` at the maker's standing price for the size it comes to (`perpsQuotedPrice`): the most whole
- * lots on `side` whose value at their own tier's price does not exceed `notional`. A notional that fills one tier and
- * buys no more than that at the next tier's price is that tier, whole, and says so (`bound`). `no-price` where the
- * maker is not quoting, or quotes no tier that takes it all.
+ * `perpsSizeForNotional` at the maker curve's price for the size it comes to (`perpsQuotedPrice`): the most whole lots
+ * on `side` whose value at their own price does not exceed `notional`. Past what the curve's largest size is worth,
+ * `above-max` where the value buys more than the market's largest order and `no-price` where the curve stops short of
+ * it; `no-price` without a curve or where it prices none.
  */
-export function perpsQuotedSizeForNotional(market: PerpsMarket, side: PerpsSide, notional: string): PerpsNotionalSizeCheck {
+export function perpsQuotedSizeForNotional(market: PerpsMarket, side: PerpsSide, notional: string, source?: PerpsOrderPrices): PerpsNotionalSizeCheck {
   const { units, maxOrderLots } = figuresOf(market);
   const typed = notionalAtoms(notional, units);
   if (!typed.ok) return typed;
-  let filled: { readonly lots: bigint; readonly price: string } | null = null;
-  let wanted: bigint | null = null;
-  for (const tier of market.tiers) {
-    const price = side === "buy" ? tier.ask : tier.bid;
-    const perLot = priceOrThrow(price, units);
-    if (perLot <= 0n) continue;
-    const lots = typed.atoms / perLot;
-    const takes = lotsOrThrow(tier.maxSize, units);
-    if (lots <= takes) {
-      return filled !== null && lots <= filled.lots ? notionalSize(filled.lots, filled.price, units, maxOrderLots, "tier") : notionalSize(lots, price, units, maxOrderLots, "lot");
-    }
-    filled = { lots: takes, price };
-    wanted = lots;
-  }
-  return { ok: false, reason: wanted !== null && wanted > maxOrderLots ? "above-max" : "no-price" };
+  if (source === undefined) return { ok: false, reason: "no-price" };
+  const priceAt = (lots: bigint) => source.priceAt(side, sizeOfLots(lots, units));
+  const cap = lotsOrThrow(source.maxSize, units);
+  const capPrice = priceAt(cap);
+  if (capPrice === null) return { ok: false, reason: "no-price" };
+  const full = source.bounds(side, 1n, cap);
+  if (full !== null && cap * priceOrThrow(full.high, units) < typed.atoms) return { ok: false, reason: typed.atoms / priceOrThrow(full.high, units) > maxOrderLots ? "above-max" : "no-price" };
+  const lots = curveLots(cap, (lots) => {
+    const price = priceAt(lots);
+    return price !== null && lots * priceOrThrow(price, units) <= typed.atoms;
+  }, (low, high) => {
+    const prices = source.bounds(side, low, high);
+    return prices !== null && low * priceOrThrow(prices.low, units) <= typed.atoms;
+  });
+  if (lots === 0n) return { ok: false, reason: "below-lot" };
+  const price = priceAt(lots);
+  return price === null ? { ok: false, reason: "no-price" } : notionalSize(lots, price, units, maxOrderLots);
 }
 
 /** `size` at `price` in the collateral: whole lots times the price per lot, as the engine values it. */
@@ -409,38 +429,11 @@ export function perpsInitialMargin(market: PerpsMarket, size: string, price: str
 }
 
 /**
- * The maker's price for one order of `size` on `side`: the ask (a buy) or the bid (a sell) of the first of its tiers
- * that covers the size. `null` where it is not quoting, or quotes no tier that large: such a size is priced by asking.
+ * The maker curve's price for one order of `size` on `side`: its ask for a buy, its bid for a sell. `null` without a
+ * curve, or past the curve's largest size.
  */
-export function perpsQuotedPrice(market: PerpsMarket, side: PerpsSide, size: string): string | null {
-  const tier = market.tiers.find((listed) => compareDecimals(size, listed.maxSize) <= 0);
-  return tier === undefined ? null : side === "buy" ? tier.ask : tier.bid;
-}
-
-/** The maker's tiers up to the one that covers a size, together. */
-export interface PerpsTiersUpTo {
-  /** Their largest orders summed. */
-  readonly size: string;
-  /** Each tier's largest order at its own price, summed, in the collateral. */
-  readonly notional: string;
-}
-
-/**
- * Every tier up to the first that covers an order of `size` on `side` (`perpsQuotedPrice`'s tier), together: their
- * sizes summed, and each at its own price summed. What one order per tier would take up to that size, not one order's
- * fill, which the one tier prices whole. `null` while the maker is not quoting, or quotes no tier that large.
- */
-export function perpsTiersUpTo(market: PerpsMarket, side: PerpsSide, size: string): PerpsTiersUpTo | null {
-  const { units } = figuresOf(market);
-  let sizeLots = 0n;
-  let notional = 0n;
-  for (const tier of market.tiers) {
-    const tierLots = lotsOrThrow(tier.maxSize, units);
-    sizeLots += tierLots;
-    notional += tierLots * priceOrThrow(side === "buy" ? tier.ask : tier.bid, units);
-    if (compareDecimals(size, tier.maxSize) <= 0) return { size: sizeOfLots(sizeLots, units), notional: moneyOfAtoms(notional, units) };
-  }
-  return null;
+export function perpsQuotedPrice(_market: PerpsMarket, side: PerpsSide, size: string, source?: PerpsOrderPrices): string | null {
+  return source === undefined ? null : source.priceAt(side, size);
 }
 
 const HOUR_MS = 3_600_000;
@@ -469,7 +462,7 @@ export function perpsSizeSharePercent(size: string, largest: string): number | n
   return share > 100n ? 100 : Number(share);
 }
 
-/** The maker's spread on the smallest size: its ask less its bid, as a price. `null` while the maker is not quoting, or its quote is crossed. */
+/** The engine's spread for $1,000: its ask less its bid, as a price. `null` while the maker is not quoting, or its quote is crossed. */
 export function perpsSpread(market: PerpsMarket): string | null {
   if (market.bid === null || market.ask === null) return null;
   const { units } = figuresOf(market);
@@ -478,7 +471,7 @@ export function perpsSpread(market: PerpsMarket): string | null {
 }
 
 /**
- * The maker's spread on the smallest size: its ask less its bid, in percent of the index, to four places at most and rounded
+ * The engine's spread for $1,000: its ask less its bid, in percent of the index, to four places at most and rounded
  * up. `null` while the maker is not quoting, or the market has no index to count it against.
  */
 export function perpsSpreadPercent(market: PerpsMarket): string | null {
@@ -564,7 +557,7 @@ export type PerpsOrderFit =
  * than that position holds (`reduce_only_ok`), while a stop rests at any size and fills for what the position holds
  * when it fires. An order that is not reduce-only may not take an isolated position through zero (`check_fill`,
  * `Reject::MarginMode`), and the engine tests that at a fill, never as an order comes to rest: a market order is held
- * to it, and a limit order whose `limitPrice` the maker's standing price for its size already meets (one named with no
+ * to it, and a limit order whose `limitPrice` the maker curve's price for its size already meets (one named with no
  * price is weighed as that), while a stop, and a limit order that rests, are taken at any size and weighed against the
  * position held when they fill. Another taker's resting order can fill a limit order the maker's price does not, which
  * nothing here reads. Weighed against `position` as it was read: the engine's verdict is on the one it holds.
@@ -573,6 +566,7 @@ export function perpsOrderFit(
   market: PerpsMarket,
   order: { readonly type: "market" | "limit" | "stop"; readonly side: PerpsSide; readonly size: string; readonly reduceOnly: boolean; readonly limitPrice?: string | null },
   position: Pick<PerpsPosition, "side" | "size" | "marginMode"> | null,
+  source?: PerpsOrderPrices,
 ): PerpsOrderFit {
   const { units } = figuresOf(market);
   const lots = lotsOrThrow(order.size, units);
@@ -581,15 +575,15 @@ export function perpsOrderFit(
     if (against === 0n) return { ok: false, reason: "reduce-only-nothing" };
     return order.type !== "stop" && lots > against ? { ok: false, reason: "reduce-only-above", held: sizeOfLots(against, units) } : { ok: true };
   }
-  if (position?.marginMode !== "isolated" || against === 0n || lots <= against || !fillsOnArrival(market, order, units)) return { ok: true };
+  if (position?.marginMode !== "isolated" || against === 0n || lots <= against || !fillsOnArrival(market, order, units, source)) return { ok: true };
   return { ok: false, reason: "isolated-flip", held: sizeOfLots(against, units) };
 }
 
 /** Whether the engine fills the order against the maker as it arrives, as far as the market read says (`execute`: `NoQuote`, `PriceLimit` rest a limit order). */
-function fillsOnArrival(market: PerpsMarket, order: { readonly type: "market" | "limit" | "stop"; readonly side: PerpsSide; readonly size: string; readonly limitPrice?: string | null }, units: MarketUnits): boolean {
+function fillsOnArrival(market: PerpsMarket, order: { readonly type: "market" | "limit" | "stop"; readonly side: PerpsSide; readonly size: string; readonly limitPrice?: string | null }, units: MarketUnits, source: PerpsOrderPrices | undefined): boolean {
   if (order.type !== "limit") return order.type === "market";
   if (order.limitPrice === undefined || order.limitPrice === null) return true;
-  const standing = perpsQuotedPrice(market, order.side, order.size);
+  const standing = perpsQuotedPrice(market, order.side, order.size, source);
   if (standing === null) return false;
   // The limit as an order carries it: the most a buy pays rounded down to the grid, the least a sell takes rounded up.
   const limit = atomsOfPrice(order.limitPrice, units, order.side === "buy" ? "floor" : "ceil");
@@ -652,7 +646,7 @@ function badLeverage(market: PerpsMarket, leverage: string, reason: "malformed" 
  * The margin an isolated order of `size` on `side` sets aside at `leverage`, as `placeOrder` and `trade` send it: the
  * size's value at the market's mark over the leverage, rounded up to the collateral's atom, and what a fill at `price`
  * gives up against the mark (a buy above it, a sell under it). `price` is the worst the order may fill at: a limit
- * order's limit, a market order's worst price (`perpsWorstPrice`) or, with none, the maker's standing price. So the
+ * order's limit, a market order's worst price (`perpsWorstPrice`) or, with none, the maker curve's price for the size. So the
  * position holds its notional over the leverage once filled at `price`, which at the market's largest leverage is the
  * initial margin the engine asks for. An order bounded at `price` states the part given up against the mark as its
  * slippage margin, and a fill at a better price has the engine keep back what it saved against `price`, up to that part
@@ -689,30 +683,31 @@ export function perpsMaxIsolatedSize(market: PerpsMarket, freeCollateral: string
 }
 
 /**
- * The largest market order on `side` that `freeCollateral` covers wherever inside `slippagePercent` the fill lands: for
- * each of the maker's tiers, the most lots `perpsMaxSize` (cross, at `margin.leverage`) or `perpsMaxIsolatedSize`
- * (isolated) admits at the worst price that tier's quote allows, capped at the tier's size, and the largest of those.
- * `trade` takes the quote for the order's own size as its reference, so a size past the first tier is weighed at the
- * tier it is priced in, never at the best one, and a fill that moves within the tolerance is still admitted. A tier's
- * candidate no larger than the tier before it takes is priced by an earlier tier, which has already weighed it, so it
- * is dropped. An isolated sell's fee comes out of free collateral at the fill's price, which may be above the quote,
- * so it is reserved at the quote moved up by the same tolerance. `"0"` where the maker quotes no tier. Not counted:
- * the hour's pending funding (AGENTS.md question 68), a mark that moves past the tolerance before the fill, and an
- * isolated sell filled further above its quote than the tolerance.
+ * The largest market order on `side` that `freeCollateral` covers wherever inside `slippagePercent` the fill lands: the
+ * most lots up to the curve's largest size that `perpsMaxSize` (cross, at `margin.leverage`) or `perpsMaxIsolatedSize`
+ * (isolated) admits at the worst price the curve's price for that size allows. `trade` takes the curve's price for the
+ * order's own size as its reference, so a fill that moves within the tolerance is still admitted. An isolated sell's
+ * fee comes out of free collateral at the fill's price, which may be above the quote, so it is reserved at the quote
+ * moved up by the same tolerance. `"0"` without a curve. Not counted: the hour's pending funding (AGENTS.md question
+ * 68), a mark that moves past the tolerance before the fill, and an isolated sell filled further above its quote than
+ * the tolerance.
  */
-export function perpsMaxMarketSize(market: PerpsMarket, freeCollateral: string, side: PerpsSide, slippagePercent: string, margin: { readonly mode: "cross"; readonly leverage?: string | null } | { readonly mode: "isolated"; readonly leverage: string }): string {
-  let most = "0";
-  let below: string | null = null;
-  for (const tier of market.tiers) {
-    const quoted = side === "buy" ? tier.ask : tier.bid;
+export function perpsMaxMarketSize(market: PerpsMarket, freeCollateral: string, side: PerpsSide, slippagePercent: string, margin: { readonly mode: "cross"; readonly leverage?: string | null } | { readonly mode: "isolated"; readonly leverage: string }, source?: PerpsOrderPrices): string {
+  const fitsAt = (quoted: string, feeQuote = quoted): string => {
     const worst = perpsWorstPrice(market, side, quoted, slippagePercent);
-    const feeAt = side === "sell" ? perpsWorstPrice(market, "buy", quoted, slippagePercent) : quoted;
-    const fits = margin.mode === "cross" ? perpsMaxSize(market, freeCollateral, worst, side, margin.leverage) : perpsMaxIsolatedSize(market, freeCollateral, side, worst, margin.leverage, feeAt);
-    const size = compareDecimals(fits, tier.maxSize) > 0 ? tier.maxSize : fits;
-    if ((below === null || compareDecimals(size, below) > 0) && compareDecimals(size, most) > 0) most = size;
-    below = tier.maxSize;
-  }
-  return most;
+    const feeAt = side === "sell" ? perpsWorstPrice(market, "buy", feeQuote, slippagePercent) : feeQuote;
+    return margin.mode === "cross" ? perpsMaxSize(market, freeCollateral, worst, side, margin.leverage) : perpsMaxIsolatedSize(market, freeCollateral, side, worst, margin.leverage, feeAt);
+  };
+  if (source === undefined) return "0";
+  const { units } = figuresOf(market);
+  return sizeOfLots(curveLots(lotsOrThrow(source.maxSize, units), (lots) => {
+    const size = sizeOfLots(lots, units);
+    const price = source.priceAt(side, size);
+    return price !== null && compareDecimals(size, fitsAt(price)) <= 0;
+  }, (low, high) => {
+    const prices = source.bounds(side, low, high);
+    return prices !== null && compareDecimals(sizeOfLots(low, units), fitsAt(side === "buy" ? prices.low : prices.high, prices.low)) <= 0;
+  }), units);
 }
 
 /**
@@ -842,17 +837,17 @@ export function perpsMidPrice(market: PerpsMarket): string | null {
 }
 
 /**
- * How far the maker's price for one order of `size` on `side` (`perpsQuotedPrice`) is from the middle of its bid and
- * ask on the smallest size, in percent of that middle: above it for a buy, under it for a sell, never below zero. To four
- * places at most, rounded up. `null` where the maker is not quoting, or quotes no tier that large.
+ * How far the maker's price for one order of `size` on `side` (`perpsQuotedPrice`) is from the curve's midpoint, in
+ * percent of it: above it for a buy, under it for a sell, never below zero. To four places at most, rounded up. `null`
+ * without a curve, or past the largest size it prices.
  */
-export function perpsSlippagePercent(market: PerpsMarket, side: PerpsSide, size: string): string | null {
+export function perpsSlippagePercent(market: PerpsMarket, side: PerpsSide, size: string, source?: PerpsOrderPrices): string | null {
   const { units } = figuresOf(market);
-  const quoted = quotedAtoms(market, units);
-  const price = perpsQuotedPrice(market, side, size);
-  if (quoted === null || price === null) return null;
+  const price = perpsQuotedPrice(market, side, size, source);
+  if (price === null || source === undefined) return null;
+  const mid = 2n * priceOrThrow(source.midpoint, units);
+  if (mid === 0n) return null;
   const twice = priceOrThrow(price, units) * 2n;
-  const mid = quoted.bid + quoted.ask;
   const past = side === "buy" ? twice - mid : mid - twice;
   return formatScaled(past <= 0n ? 0n : divRound(past * 1_000_000n, mid, "ceil"), 4);
 }

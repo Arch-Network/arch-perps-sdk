@@ -2,7 +2,7 @@
   "now": 1795063625539,
   "owner": "0101010101010101010101010101010101010101010101010101010101010101",
   "raw": {
-    "/v1/markets": [
+    "/v2/markets": [
       {
         "market": 0,
         "symbol": "BTC-PERP",
@@ -10,18 +10,6 @@
         "index_price": 6368096,
         "mark_price": 6368096,
         "mark_at_ms": 1795063625539,
-        "levels": [
-          {
-            "max_lots": 10000,
-            "bid": 6367459,
-            "ask": 6368733
-          },
-          {
-            "max_lots": 100000,
-            "bid": 6366503,
-            "ask": 6369689
-          }
-        ],
         "funding_rate_ppm_per_hour": -12,
         "long_lots": 25000,
         "short_lots": 5000,
@@ -35,7 +23,9 @@
         "open_24h": 6300000,
         "open_24h_at_ms": 1794977225539,
         "high_24h": 6400000,
-        "low_24h": 6200000
+        "low_24h": 6200000,
+        "bid": 6367459,
+        "ask": 6368733
       },
       {
         "market": 1,
@@ -44,17 +34,18 @@
         "index_price": 1804331,
         "mark_price": 1804331,
         "mark_at_ms": 1795063625539,
-        "levels": [],
         "funding_rate_ppm_per_hour": 0,
         "long_lots": 0,
         "short_lots": 0,
         "initial_margin_ppm": 50000,
         "maintenance_margin_ppm": 25000,
         "max_order_lots": 250000,
-        "max_position_lots": 2500000
+        "max_position_lots": 2500000,
+        "bid": null,
+        "ask": null
       }
     ],
-    "/v1/account": {
+    "/v2/account": {
       "equity": 100000000,
       "initial_margin": 10000000,
       "maintenance_margin": 5000000,
@@ -124,7 +115,7 @@
         "0": 500
       }
     },
-    "/v1/fills": [
+    "/v2/fills": [
       {
         "id": 3,
         "time_ms": 1795063624539,
@@ -145,7 +136,7 @@
         }
       }
     ],
-    "/v1/orders/history": [
+    "/v2/orders/history": [
       {
         "seq": 1,
         "id": 2,
@@ -165,7 +156,7 @@
         "state": "filled"
       }
     ],
-    "/v1/candles": [
+    "/v2/candles": [
       {
         "t": 1795063565539,
         "o": 6300000,
@@ -175,13 +166,13 @@
         "v": 100000000
       }
     ],
-    "/v1/funding": [
+    "/v2/funding": [
       {
         "t": 1795063325539,
         "r": -12
       }
     ],
-    "/v1/trades": {
+    "/v2/trades": {
       "lots_per_unit": 10000,
       "trades": [
         {
@@ -194,7 +185,7 @@
         }
       ]
     },
-    "/v1/funding/payments": [
+    "/v2/funding/payments": [
       {
         "at_ms": 1795063625539,
         "market": 0,
@@ -205,29 +196,13 @@
         "rate_ppb": -123
       }
     ],
-    "/v1/agents": {
+    "/v2/api-keys": {
       "account": "0101010101010101010101010101010101010101010101010101010101010101",
-      "agents": [
-        {
-          "public_key": "2222222222222222222222222222222222222222222222222222222222222222",
-          "legacy": {
-            "expires_at": "1795064125",
-            "expired": false
-          },
-          "additional": null,
-          "authorized": true
-        }
-      ],
-      "ready": true,
-      "legacy_observed": true,
-      "registry": "absent",
-      "observation": {
-        "before": "2",
-        "after": "3",
-        "at_ms": "1795063625539"
-      },
-      "checked_at_ms": "1795063625539",
-      "conflict_height": null
+      "keys": [],
+      "browser": null,
+      "max_keys": 64,
+      "nonce": "0",
+      "checked_at_ms": "1795063625539"
     }
   },
   "held": {
@@ -668,18 +643,6 @@
         "markAt": "2026-11-19T04:47:05.539Z",
         "bid": "63674.59",
         "ask": "63687.33",
-        "tiers": [
-          {
-            "maxSize": "1",
-            "bid": "63674.59",
-            "ask": "63687.33"
-          },
-          {
-            "maxSize": "10",
-            "bid": "63665.03",
-            "ask": "63696.89"
-          }
-        ],
         "fundingRatePercentPerHour": "-0.0012",
         "fundingRatePercentPer8Hours": "-0.0096",
         "fundingRatePercentPerYear": "-10.512",
@@ -718,7 +681,6 @@
         "markAt": "2026-11-19T04:47:05.539Z",
         "bid": null,
         "ask": null,
-        "tiers": [],
         "fundingRatePercentPerHour": "0",
         "fundingRatePercentPer8Hours": "0",
         "fundingRatePercentPerYear": "0",
@@ -845,29 +807,12 @@
         }
       }
     },
-    "agents": {
+    "apiKeys": {
       "owner": "0101010101010101010101010101010101010101010101010101010101010101",
-      "agents": [
-        {
-          "publicKey": "2222222222222222222222222222222222222222222222222222222222222222",
-          "legacy": {
-            "expiresAt": "2026-11-19T04:55:25.000Z",
-            "expired": false
-          },
-          "additional": null,
-          "authorized": true
-        }
-      ],
-      "observation": {
-        "fromHeight": "2",
-        "throughHeight": "3",
-        "observedAt": "2026-11-19T04:47:05.539Z"
-      },
-      "checkedAt": "2026-11-19T04:47:05.539Z",
-      "ready": true,
-      "legacyObserved": true,
-      "registry": "absent",
-      "conflictHeight": null
+      "keys": [],
+      "browser": null,
+      "maxKeys": 64,
+      "checkedAt": "2026-11-19T04:47:05.539Z"
     },
     "fills": [
       {

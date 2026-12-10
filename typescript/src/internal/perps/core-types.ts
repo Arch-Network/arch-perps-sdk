@@ -24,30 +24,6 @@ export interface PerpsAgentKey {
   readonly secretKey: string;
 }
 
-export interface PerpsAgentGrant {
-  readonly expiresAt: string;
-  readonly expired: boolean;
-}
-
-export interface PerpsRegisteredAgent {
-  readonly publicKey: string;
-  readonly legacy: PerpsAgentGrant | null;
-  readonly additional: PerpsAgentGrant | null;
-  /** The engine's verdict when checked, including implicit owner authority. */
-  readonly authorized: boolean;
-}
-
-export interface PerpsAgents {
-  readonly owner: string;
-  readonly agents: readonly PerpsRegisteredAgent[];
-  readonly observation: { readonly fromHeight: string; readonly throughHeight: string; readonly observedAt: string } | null;
-  readonly checkedAt: string;
-  readonly ready: boolean;
-  readonly legacyObserved: boolean;
-  readonly registry: "unobserved" | "absent" | "present";
-  readonly conflictHeight: string | null;
-}
-
 export type PerpsSide = "buy" | "sell";
 
 /**
@@ -57,13 +33,6 @@ export type PerpsSide = "buy" | "sell";
  * worst price gives up against the mark (`perpsIsolatedMargin`).
  */
 export type PerpsMargin = { readonly mode: "cross" } | { readonly mode: "isolated"; readonly leverage: string };
-
-/** One size tier of the maker's standing quote: it buys at `bid` and sells at `ask` any single order of up to `maxSize`. */
-export interface PerpsMarketTier {
-  readonly maxSize: string;
-  readonly bid: string;
-  readonly ask: string;
-}
 
 export interface PerpsMarket {
   /** The market's index, which every request names it by. */
@@ -78,11 +47,9 @@ export interface PerpsMarket {
   readonly markPrice: string;
   /** When the mark was last set. */
   readonly markAt: string;
-  /** The smallest tier's prices; `null` while the maker is not quoting. */
+  /** The engine's price for $1,000 of the market; both `null` while it prices none. A size's own price is the maker curve's (`makerQuotes`). */
   readonly bid: string | null;
   readonly ask: string | null;
-  /** In ascending `maxSize`; empty while the maker is not quoting. */
-  readonly tiers: readonly PerpsMarketTier[];
   /** What longs pay shorts each hour, in percent of notional; negative when shorts pay. */
   readonly fundingRatePercentPerHour: string;
   /** The hourly rate over eight hours, and over a year of 365 days: multiplied out, never compounded. */
@@ -250,6 +217,27 @@ export interface PerpsPriceStream {
   close(): void;
 }
 
+/** One selected market's read-only quote display. Model prices are indicative at a specific size. */
+export interface PerpsMakerQuotes {
+  readonly market: number;
+  readonly asOfMs: number;
+  readonly validForMs: number;
+  readonly lotSize: string | null;
+  readonly maxSize: string | null;
+  readonly model: {
+    readonly mid: number;
+    readonly buyBps: number;
+    readonly sellBps: number;
+    readonly bpsPer100k: number;
+    readonly impactK: number;
+  } | null;
+}
+
+export interface PerpsMakerQuoteStreamEvents {
+  readonly onQuotes: (quotes: PerpsMakerQuotes) => void;
+  readonly onEnd: (end: PerpsPriceStreamEnd) => void;
+}
+
 /** A market's index price against where it stood a day before (`sdk.perps.dayChange`, `PerpsMarket.change24h`). */
 export interface PerpsDayChange {
   /**
@@ -316,7 +304,7 @@ export interface PerpsTradingPeriod {
   readonly unstatedFills: number;
   /** The value the account traded: each fill's size at its price. */
   readonly volume: string;
-  /** Taker fees and liquidation fees charged. */
+  /** Taker, liquidation and builder fees charged. */
   readonly fees: string;
   /** What the lots closed made against their entry, before fees and funding; negative for a loss. */
   readonly closedPnl: string;
@@ -447,7 +435,7 @@ export interface PerpsPositionTrade {
   readonly lastFillId: string;
   /** What the lots closed since made against their entry, before fees and funding; negative for a loss. */
   readonly realizedPnl: string;
-  /** The taker fees its fills paid; of the fill that turned it around, the share of the lots that opened it. */
+  /** The taker and builder fees its fills paid; of the fill that turned it around, the share of the lots that opened it. */
   readonly feesPaid: string;
   /** Funding paid to it since it was opened, charged on the hour; negative when it paid. What has accrued since the hour last turned is in neither this nor the balance until the next turn. */
   readonly fundingReceived: string;
@@ -526,8 +514,8 @@ export interface PerpsPortfolio {
    */
   readonly account: PerpsAccount | null;
   /**
-   * Whether the supplied key has an unexpired legacy or additional grant on chain. `false` with no key;
-   * `null` when the relevant chain read is unavailable. Engine adoption is stated separately by `agents`.
+   * Whether the agent given is the one the chain holds for the account, unexpired on the SDK's clock; `false` with no
+   * agent, `null` where `account` is.
    */
   readonly agentAuthorized: boolean | null;
   /**
@@ -542,6 +530,12 @@ export interface PerpsPortfolio {
    */
   readonly full?: true;
 }
+export type PerpsFundRequest = PerpsWalletFundRequest;
+
+export type PerpsFundSourcesRequest = PerpsAccountRequest;
+
+export type PerpsFundSources = PerpsWalletFundSources;
+
 
 declare const preparedPerpsFund: unique symbol;
 
@@ -549,6 +543,8 @@ declare const preparedPerpsFund: unique symbol;
 export interface PreparedPerpsFund {
   readonly [preparedPerpsFund]: true;
 }
+export type PerpsFundPreview = PerpsWalletFundPreview;
+
 
 export interface PerpsExecuteOptions {
   readonly onPhase?: (phase: TransactionPhase) => void;
@@ -568,9 +564,109 @@ export interface PerpsEnableTradingRequest {
   readonly agentPublicKey: string;
 }
 
-export interface PerpsRegisterAgentRequest extends PerpsEnableTradingRequest {
-  /** RFC 3339 at whole-second precision, at most thirty days away; thirty days when omitted. */
-  readonly expiresAt?: string;
+/**
+ * A key that signs for the account on the engine, approved by the owner's wallet signature and held by the engine, not
+ * the chain: it signs everything the browser's agent signs (orders, cancels, quote requests, margin, leverage, reads)
+ * and cannot withdraw. `expired` is the engine's reading at `PerpsApiKeys.checkedAt`.
+ */
+export interface PerpsApiKey {
+  /** 64 hex characters. */
+  readonly publicKey: string;
+  /** ISO time the key stops signing; `null` for a key that signs until it is revoked. */
+  readonly validUntil: string | null;
+  /** ISO time the engine took its latest approval, the first or a renewal. */
+  readonly approvedAt: string;
+  readonly expired: boolean;
+}
+
+/** The account's API keys as the engine holds them, and the browser's trading key, which the chain holds and this does not manage. */
+export interface PerpsApiKeys {
+  /** The owner's key, 64 hex characters: the account every request names. */
+  readonly owner: string;
+  readonly keys: readonly PerpsApiKey[];
+  /** The agent the owner registered on chain (`enableTrading`, `fund`), the engine's reading of it; `null` for none. */
+  readonly browser: { readonly publicKey: string; readonly expiresAt: string; readonly expired: boolean } | null;
+  /** The most live keys the engine lets an account hold. */
+  readonly maxKeys: number;
+  /** ISO time the engine read them. */
+  readonly checkedAt: string;
+}
+
+export interface PerpsApproveApiKeyRequest {
+  readonly address: string;
+  /** The key's x-only public key, 64 hex characters: `createAgent`'s, or one a tool made. */
+  readonly agentPublicKey: string;
+  /**
+   * When the key stops signing: RFC 3339, ahead of the engine's clock, or `null` for a key that signs until it is revoked.
+   * Thirty days from the engine's clock when neither this nor `lifetimeMs` is named.
+   */
+  readonly validUntil?: string | null;
+  /** The key's lifetime from the engine's clock at the press, in milliseconds; not beside `validUntil`. */
+  readonly lifetimeMs?: number;
+}
+
+export interface PerpsRevokeApiKeyRequest {
+  readonly address: string;
+  readonly agentPublicKey: string;
+}
+
+/**
+ * A builder code: the frontend or program an instance's orders pay a fee to, `feePpm` parts per million of each fill's
+ * value, on top of the exchange's taker fee. The account's owner must have approved the builder for at least that much
+ * (`approveBuilderFee`), or the engine refuses the order `builder_not_approved`.
+ */
+export interface PerpsBuilderCode {
+  /** The builder's account: a wallet identity, 64 hex characters or base58, that holds an account on the engine. */
+  readonly address: string;
+  /** From 1 to the engine's `PerpsBuilders.maxFeePpm`, at most 1,000 (0.1%). */
+  readonly feePpm: number;
+}
+
+/** A builder the owner approved a fee for. */
+export interface PerpsBuilderApproval {
+  /** The builder's account key, 64 hex characters. */
+  readonly builder: string;
+  /** The most an order may pay it, in ppm of a fill's value. */
+  readonly maxFeePpm: number;
+  /** ISO time the engine took the approval. */
+  readonly approvedAt: string;
+}
+
+/** The builders the account's owner approved, as the engine holds them. */
+export interface PerpsBuilders {
+  /** The owner's key, 64 hex characters. */
+  readonly owner: string;
+  readonly builders: readonly PerpsBuilderApproval[];
+  /** The most builders an account approves at once. */
+  readonly maxBuilders: number;
+  /** The most a builder fee may be on this engine, in ppm. */
+  readonly maxFeePpm: number;
+  /** ISO time the engine read them. */
+  readonly checkedAt: string;
+}
+
+/** What the orders that named an account as their builder have paid it, in the collateral. */
+export interface PerpsBuilderEarnings {
+  /** The builder's account key, 64 hex characters. */
+  readonly builder: string;
+  readonly currency: Asset;
+  /** Every builder fee it has been paid, as a decimal. */
+  readonly total: string;
+  /** The fills that paid it, as a decimal string: a u64. */
+  readonly fills: string;
+  /** The UTC days it was paid in, oldest first: the last `daysKept` days up to the latest it was paid in, those it was paid nothing in left out. */
+  readonly days: readonly { readonly start: string; readonly fees: string; readonly fills: string }[];
+  readonly daysKept: number;
+  /** ISO time the engine read them. */
+  readonly checkedAt: string;
+}
+
+export interface PerpsApproveBuilderFeeRequest {
+  readonly address: string;
+  /** The builder's account: a wallet identity, 64 hex characters or base58. */
+  readonly builder: string;
+  /** The most the builder may charge, in ppm of a fill's value, up to `PerpsBuilders.maxFeePpm`; `0` withdraws the approval. */
+  readonly maxFeePpm: number;
 }
 
 export interface PerpsAmountRequest {
@@ -578,6 +674,14 @@ export interface PerpsAmountRequest {
   /** Decimal literal as typed, in the collateral. */
   readonly amount: string;
 }
+export type PerpsWithdrawRequest = PerpsWalletWithdrawRequest;
+
+export type PerpsWithdrawPhase = PerpsWalletWithdrawPhase;
+
+export type PerpsWithdrawOptions = PerpsWalletWithdrawOptions;
+
+export type PerpsWithdrawResult = PerpsWalletWithdrawResult;
+
 
 export interface PerpsQuoteRequest {
   readonly address: string;
@@ -625,19 +729,17 @@ export interface PerpsOrderRequest {
    * A market order that takes this quote, which must be for the same account, market and size; the maker's last look
    * may refuse it `last_look`, or fill it at the maker's price now where the order's own limit takes that. The engine
    * holds the order to the request, under the lock that takes it: `rfq_mismatch` for another account's, market's or
-   * size's, which leaves the request for the order that is its own; `rfq_not_priced` for one the maker has not priced
-   * and `unknown_rfq` for one that is gone. An order that is the request's own ends it, filled or refused, an unpriced
-   * one included. The SDK reads no quote first and refuses no order for an expiry read on the device's clock. The
+   * size's, which leaves the request for the order that is its own, and `unknown_rfq` for one that is gone. An order
+   * that is the request's own ends it, filled or refused. The SDK reads no quote first and refuses no order for an expiry read on the device's clock. The
    * order's terms are read once, before the first read goes out.
    */
   readonly quoteId?: string;
   /**
    * Cross when absent. `isolated` opens the market's position on a margin of its own, or adds to the margin of an
    * isolated position the order grows: `perpsIsolatedMargin` at the worst price the order may fill at, which is its
-   * `limitPrice` where it states one, else a stop's trigger, else a market order's the maker's standing price for the
-   * size, or the mark where it quotes none. A market order with no `limitPrice` is covered at the standing price
-   * alone, so one at the market's largest leverage is refused `insufficient_margin` if the maker's price moves away
-   * first; `trade` has no such gap. A `reduceOnly` order adds no margin, whatever this says. The engine
+   * `limitPrice` where it states one, else a stop's trigger, else, for a market order, the mark. A market order with
+   * no `limitPrice` is covered at the mark alone, so one at the market's largest leverage is refused
+   * `insufficient_margin` where its fill lands away from the mark; `trade` has no such gap. A `reduceOnly` order adds no margin, whatever this says. The engine
    * refuses `margin_mode` an isolated order on a cross position or one that shrinks an isolated position, and any
    * order that would turn an isolated position around.
    */
@@ -714,6 +816,10 @@ export interface PerpsFillOutcome {
   readonly closedPnl: string;
   /** The taker fee it paid, or a liquidation's fee. */
   readonly fee: string;
+  /** What it paid the builder its order named, beside `fee`; absent for none. */
+  readonly builderFee?: string;
+  /** The builder `builderFee` went to, 64 hex characters; absent with it. */
+  readonly builder?: string;
   /** Funding paid to the position it met since that was opened, up to the fill; negative when it paid; `"0"` from flat. */
   readonly funding: string;
   /** The fill that opened the position it met, which names that trade; `null` from flat, and for a position opened before the engine kept it. */
@@ -934,7 +1040,7 @@ export interface PerpsNativeOperations {
    * none. Nothing is registered until `fund` or `enableTrading` names its public key.
    */
   createAgent(): PerpsAgent;
-  /** Every market with the maker's live tiers. Rejects with a `ReadError`. */
+  /** Every market's summary. Rejects with a `ReadError`. */
   markets(options?: ReadOptions): Promise<readonly PerpsMarket[]>;
   /** The `markets` read's `volume24h` summed exactly over the markets, with the ones that traded the most. Rejects as `markets` does. */
   dayVolume(options?: ReadOptions): Promise<PerpsDayVolume>;
@@ -943,6 +1049,10 @@ export interface PerpsNativeOperations {
    * `perps.streamUrl` or `webSocket`) or the network no perps. One socket per call, never reopened here.
    */
   streamPrices(events: PerpsPriceStreamEvents): PerpsPriceStream | null;
+  /** Opens the selected market's indicative maker quote stream. */
+  streamMakerQuotes(market: number, events: PerpsMakerQuoteStreamEvents): PerpsPriceStream | null;
+  /** Reads the same selected-market curve the maker quote stream sends. */
+  makerQuotes(market: number, options?: ReadOptions): Promise<PerpsMakerQuotes>;
   /**
    * `markets` at the streamed `prices` marked later than each was read at, in its lot and before a declared split's
    * reopening, the open interest's value and the day's move restated (`marketAtPrices`), on the SDK's clock.
@@ -988,8 +1098,6 @@ export interface PerpsNativeOperations {
   marketTrades(request: PerpsMarketTradesRequest, options?: ReadOptions): Promise<readonly PerpsMarketTrade[]>;
   /** The owner's collateral account as the chain holds it; needs no agent and no `perps` upstream. Rejects with a `ReadError`. */
   account(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsAccount>;
-  /** Public engine-observed grants and adoption status; no private keys. Failed reads reject rather than claiming no grants. */
-  agents(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsAgents>;
   /**
    * `account`, and beside it the engine's view of the account, read by the owner's key with no signature, as every
    * account read is: `trading` is `null` without the `perps` upstream and for an account the engine has not read yet.
@@ -1017,8 +1125,22 @@ export interface PerpsNativeOperations {
    * of it.
    */
   tradingHistory(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsTradingHistory>;
-  fundSources(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsWalletFundSources>;
-  previewFund(request: PerpsWalletFundRequest, options?: ReadOptions): Promise<PerpsWalletFundPreview>;
+  /**
+   * What the wallet holds of the collateral and what one of its lending accounts, Main unless `subAccount` names
+   * another, supplies of it: the two balances `previewFund` weighs an amount against; needs no agent and no `perps`
+   * upstream. Rejects with a `ReadError`.
+   */
+  fundSources(request: PerpsFundSourcesRequest, options?: ReadOptions): Promise<PerpsFundSources>;
+  /**
+   * Prepares one transaction that leaves the account funded and tradable: the owner's token account and a withdrawal
+   * of `amount` from the lending account `subAccount` names, Main by default, ahead of the deposit when `source` is `lending`, the collateral account's
+   * creation where it does not exist, the deposit, and the agent's registration for thirty days where the chain holds
+   * another agent or the registration ends within seven. Rejects with a `ReadError`: `invalid-argument` naming the
+   * field, or `rejected` with reason `lending-not-deployed` (no lending market of the network banks the collateral) or
+   * `insufficient-lending-balance` (the account supplies less than `amount`). Whether a withdrawal leaves the account's
+   * debts covered is the lending program's verdict at the press.
+   */
+  previewFund(request: PerpsFundRequest, options?: ReadOptions): Promise<PerpsFundPreview>;
   /**
    * Signs, submits and confirms the funding transaction, built from the state read at the press. Rejects with a
    * `TransactionError`, or before any phase with a `ReadError` as `previewFund` does.
@@ -1026,23 +1148,36 @@ export interface PerpsNativeOperations {
   fund(prepared: PreparedPerpsFund, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsFundResult>;
   /** Registers the agent for thirty days, alone: an account already funded, a browser that holds no agent for it. The account must exist. */
   enableTrading(request: PerpsEnableTradingRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
-  /** Adds or renews an additional grant with an owner-signed transaction. Leaves the legacy/browser slot alone. */
-  registerAgent(request: PerpsRegisterAgentRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
-  /** Owner-signed revocation across both grant sources; accepted orders and positions remain. */
-  revokeAgent(request: PerpsEnableTradingRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
-  withdraw(request: PerpsWalletWithdrawRequest, signer: TransactionSigner, options?: PerpsWalletWithdrawOptions): Promise<PerpsWalletWithdrawResult>;
+  /**
+   * Pays `amount` out to the owner's token account at once. The owner signs and pays for a withdrawal the engine
+   * co-signs and broadcasts once it finds the account can spare the amount; its answer can take a minute. Where the
+   * owner has no token account for the collateral, a first transaction creates it (a second signature, the
+   * `token-account` leg): the engine takes the withdrawal's `Withdraw` led by the wallet's nonce advance and nothing else,
+   * so no create shares its transaction. Rejects with a `TransactionError`
+   * whose `detail.serverCode` is the engine's refusal (`insufficient_funds`, `not_settled`, `withdraw_in_flight`,
+   * `halted`) and whose `detail.outcome` says whether the withdrawal may still land, or before any phase with a
+   * `ReadError` (`rejected` with reason `no-account` or `deployment-mismatch`). A wallet with no nonce account open,
+   * which a transaction the wallet alone signs opens (a deposit into perps, a transfer, the `token-account` leg) and one a
+   * maker or a service co-signs does not, is refused `rejected` with reason `nonce-account-unopened` before
+   * the withdrawal leg's prompt, after a `token-account` leg that may already have run. With `destination: "lending"` the amount
+   * is then supplied from the token account to the lending account `subAccount` names, Main by default, a further signature (the `supply` leg), prepared before anything
+   * is signed, so a network whose lending markets do not bank the collateral is refused `lending-not-deployed` first.
+   * A supply that fails after the withdrawal landed rejects with a `TransactionError` whose `detail.withdrawal` is
+   * the withdrawal's txid and whose other fields describe the supply: the amount has left the perps account and is in
+   * the owner's token account, unless the supply's `detail.outcome` is `unknown`, when it may have reached the lending account. A
+   * caller never repeats the call for it: that withdraws again.
+   */
+  withdraw(request: PerpsWithdrawRequest, signer: TransactionSigner, options?: PerpsWithdrawOptions): Promise<PerpsWithdrawResult>;
   /** Asks to leave without the engine: after the exchange's delay `executeExit` pays `amount` out. Replaces an earlier request and restarts its delay. */
   requestExit(request: PerpsAmountRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
   cancelExit(request: PerpsAccountRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
   /** Pays the requested amount, or the balance if that is smaller, to the owner's token account, created in the same transaction where missing. */
   executeExit(request: PerpsAccountRequest, signer: TransactionSigner, options?: PerpsExecuteOptions): Promise<PerpsResult>;
   /**
-   * Asks for the maker's two-sided price for a size and waits, until the request expires, for the maker to price one
-   * its standing tiers do not cover. Rejects with a `ReadError`: `insufficient-liquidity` with reason `quote-not-priced`
-   * when the maker did not answer, `invalid-argument` for a size that is no whole lot or over the market's limit,
-   * `rejected` with reason `quote-mismatch` for an answer that is another request's, account's, market's or size's,
-   * else the engine's refusal in `detail.serverCode`. The request's expiry is read on the SDK's clock, and the wait
-   * ends unpriced once its pauses come to `QUOTE_WAIT_MAX_MS` (60 s), whatever expiry the engine states.
+   * The engine's two-sided price for a size, priced in its answer. Rejects with a `ReadError`: `insufficient-liquidity`
+   * (`no_quote`) where the engine prices none for the size, `invalid-argument` for a size that is no whole lot or over
+   * the market's limit, `rejected` with reason `quote-mismatch` for an answer that is another account's, market's or
+   * size's, else the engine's refusal in `detail.serverCode`.
    */
   requestQuote(request: PerpsQuoteRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsQuote>;
   /**
@@ -1057,28 +1192,21 @@ export interface PerpsNativeOperations {
   placeOrder(request: PerpsOrderRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsOrderResult>;
   /**
    * A market order bounded at `referencePrice` moved by `slippagePercent`, which fills when the engine takes it at
-   * the maker's standing price, or another account's resting order's where it beats that, and is refused `rejected`
-   * with `serverCode` `price_limit` where the price is past the bound. A `referencePrice` that leaves a buy a bound of
-   * zero, which the engine reads as no limit, is refused `invalid-argument`. A size no standing tier covers, or one
-   * the engine refuses `no_quote`, asks the maker for a quote (`requestQuote`) and takes it instead, refused
-   * `rejected` with reason `price-moved` before the order naming it is sent when the quoted price is past the bound.
-   * When the engine refuses that order `last_look` or `unknown_rfq` (the quote expired before it arrived), one new
-   * quote is asked for and taken under the same bound; a second refusal rejects with its code. Only a refusal
-   * answered 422 leads to another order: a lost or 5xx answer rejects, since the order may have filled.
+   * its price for the order's own size, or another account's resting order's where it beats that, and is refused
+   * `rejected` with `serverCode` `price_limit` where the price is past the bound, or `insufficient-liquidity`
+   * (`no_quote`) where the engine prices none for the size. A `referencePrice` that leaves a buy a bound of zero, which
+   * the engine reads as no limit, is refused `invalid-argument`. Nothing is sent again after a refusal.
    */
   trade(request: PerpsTradeRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsTradeResult>;
   /**
    * Turns a position around with two market orders on its closing side, each for its whole size: the first reduce-only,
    * which closes it, and only once that has filled the second, which opens as much on the other side, cross, at the
-   * leverage the account has set for the market. Where a standing tier covers the size they go in one exchange behind
-   * the engine's checks that the market's lot is the one the size was counted on, refused `market_changed` with nothing
-   * taken and sent once more against the market read anew, and that the account holds exactly that size on that side,
-   * refused `position_changed` with nothing taken, so a position already closed, shrunk, grown or turned around, by a resting order or by an earlier press
-   * whose answer was lost, sends nothing; a close or an open refused `no_quote` goes as `trade` sends it, taking a
-   * quote. Past the tiers they are two `trade`s: the close binds the press,
-   * refused `reduce_only` where the account holds less, and the open is not sent where the close's fill met a larger
-   * position. The two are not one fill: they fill at their own prices, each inside the tolerance, and the second can be
-   * refused after the first has filled. Rejects with a `ReadError`, as `trade` does, where the check or the close was
+   * leverage the account has set for the market. They go in one exchange behind the engine's checks that the market's
+   * lot is the one the size was counted on, refused `market_changed` with nothing taken and sent once more against the
+   * market read anew, and that the account holds exactly that size on that side, refused `position_changed` with
+   * nothing taken, so a position already closed, shrunk, grown or turned around, by a resting order or by an earlier
+   * press whose answer was lost, sends nothing. The two are not one fill: they fill at their own prices, each inside
+   * the tolerance, and the second can be refused after the first has filled. Rejects with a `ReadError`, as `trade` does, where the check or the close was
    * refused or the answer lost, which leaves it unknown whether it filled; once the close is known to have filled it
    * resolves, and the result says whether the other side opened.
    */
@@ -1095,6 +1223,54 @@ export interface PerpsNativeOperations {
    */
   setTpSl(request: PerpsTpSlRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsTpSlResult>;
   /**
+   * The account's API keys as the engine holds them, and the browser's on-chain agent beside them. Unsigned. Rejects with
+   * a `ReadError`: `rejected` with `serverCode` `unknown_account` for an account the engine does not hold (none on
+   * chain yet, or `serverDiagnostic` `accounts_full` where the engine holds as many as it takes), and 404 `rejected`
+   * from an engine that predates API keys.
+   */
+  apiKeys(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsApiKeys>;
+  /**
+   * Approves `agentPublicKey` to sign for the account until `validUntil`, for `lifetimeMs`, or until it is revoked, or
+   * moves the end of a key already approved:
+   * one wallet signature over the message's challenge, no transaction and no fee. The engine's list is read first, so an
+   * account it does not hold is refused before the wallet is asked, and the nonce signed is above the last change's
+   * whichever device made it. Resolves with the keys after the change. Rejects with a `ReadError` before the wallet is
+   * asked: `invalid-argument` naming `address`, `agentPublicKey` (malformed, zero or the owner's own key),
+   * `validUntil` or `lifetimeMs`, or the list read's refusal; with a `TransactionError` where the wallet declines or fails to sign; and
+   * with a `ReadError` carrying the engine's refusal in `detail.serverCode`: `api_keys_full` (revoke one first),
+   * `bad_expiry` (a device clock far from the engine's), `nonce_used`, `bad_api_key`, `bad_signature`, `not_authorized`.
+   */
+  approveApiKey(request: PerpsApproveApiKeyRequest, signer: TransactionSigner, options?: ReadOptions): Promise<PerpsApiKeys>;
+  /**
+   * Withdraws an approved key: one wallet signature, no transaction. Orders it placed stay. A key the engine does not
+   * hold is revoked all the same, so a repeat changes nothing. The browser's on-chain agent is not an API key: this does
+   * not touch it. Rejects as `approveApiKey` does, without `validUntil`, `lifetimeMs` or `api_keys_full`.
+   */
+  revokeApiKey(request: PerpsRevokeApiKeyRequest, signer: TransactionSigner, options?: ReadOptions): Promise<PerpsApiKeys>;
+  /**
+   * The builders the account's owner approved a fee for. Unsigned. Rejects as `apiKeys` does, and 404 `rejected` from an
+   * engine that predates builder codes.
+   */
+  builders(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsBuilders>;
+  /**
+   * What the orders that named `address` as their builder have paid it: in all, and by UTC day for the last year and a
+   * day. Unsigned: what a builder earned is anyone's to read, as its fills are. Rejects as `builders` does.
+   */
+  builderEarnings(request: PerpsAccountRequest, options?: ReadOptions): Promise<PerpsBuilderEarnings>;
+  /**
+   * Approves `builder` to charge up to `maxFeePpm` on the account's orders that name it, changes that most, or, at `0`,
+   * withdraws the approval: one wallet signature over the message's challenge, no transaction. Orders resting with the
+   * builder stay, and pay it no more than the approval allows when they fill. The list is read first, and the nonce
+   * signed is the one after the last approval's whichever device made it. Resolves with the builders after the change.
+   * Rejects with a `ReadError` before the wallet is asked: `invalid-argument` naming `address`, `builder` (malformed,
+   * zero or the owner's own) or `maxFeePpm` (not a whole number from 0 to the engine's most), or the list read's
+   * refusal; with a `TransactionError` where the wallet declines or fails to sign; and with a `ReadError` carrying the
+   * engine's refusal in `detail.serverCode`: `builders_full` (withdraw one first), `bad_builder` (an account the engine
+   * does not hold, or the exchange's own), `builder_below_minimum`, `builder_fee_too_high`, `bad_expiry`, `nonce_used`,
+   * `bad_signature`, `not_authorized`.
+   */
+  approveBuilderFee(request: PerpsApproveBuilderFeeRequest, signer: TransactionSigner, options?: ReadOptions): Promise<PerpsBuilders>;
+  /**
    * Moves a resting take-profit or stop-loss: the engine changes no order in place, so the account is read, then a new
    * order with the old one's terms at the trigger, as `setTpSl` places one, and the old one's cancel go in one exchange,
    * the cancel taken only once the new one rests. The position is never left without the one or the other, and for a moment both rest, so only a stop
@@ -1109,9 +1285,8 @@ export interface PerpsNativeOperations {
   cancelOrder(request: PerpsCancelRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsAnswered>;
   /**
    * Closes several positions, one close each, every close in one exchange (32 to an exchange) behind the engine's
-   * check of each market's lot: `at: "market"` a reduce-only market order on the closing side, sent again as `trade`
-   * sends one where the engine refuses it `no_quote`, which takes a quote and asks one more where it is refused
-   * `last_look` or `unknown_rfq`; `at: "limit"` a reduce-only limit order. No close fills twice: a close sends another
+   * check of each market's lot: `at: "market"` a reduce-only market order on the closing side, whose `no_quote` is
+   * that close's failed outcome; `at: "limit"` a reduce-only limit order. No close fills twice: a close sends another
    * order only after a 422 refusal, and a lost or 5xx answer ends it. Reduce-only binds each to the position shown: the engine fills it only against a
    * position on that side, for no more than it holds, and once a fill leaves a position nothing for its resting
    * reduce-only orders to close, the engine closes them, its take-profit and stop-loss among them; while a limit close
@@ -1153,7 +1328,6 @@ export interface PerpsNativeOperations {
    */
   setLeverage(request: PerpsLeverageRequest, agent: PerpsAgentKey, options?: ReadOptions): Promise<PerpsAnswered>;
 }
-
 export interface PerpsWalletFundRequest {
   readonly address: string;
   readonly amount: string;

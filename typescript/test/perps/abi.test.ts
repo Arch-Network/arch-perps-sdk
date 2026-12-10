@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import { TOKEN_PROGRAM_ID } from "../../src/internal/chain/ata.js";
 import { bytesToHex, hexToBytes } from "../../src/internal/chain/bytes.js";
 import type { Instruction } from "../../src/internal/chain/compile.js";
-import { AUTH_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "../../src/internal/perps/constants.js";
+import { API_KEY_APPROVE_TAG, API_KEY_REVOKE_TAG, AUTH_TAG, BUILDER_FEE_APPROVE_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "../../src/internal/perps/constants.js";
 import { LAST_LOOK, PERPS_ERRORS, perpsRefusalKind } from "../../src/internal/perps/errors.js";
-import { cancelWithdrawInstruction, createAccountInstruction, depositInstruction, executeWithdrawInstruction, registerAgentInstruction, requestWithdrawInstruction, revokeAgentInstruction, setAgentInstruction, withdrawInstruction, type PerpsKeys } from "../../src/internal/perps/instructions.js";
-import { accountAddress, agentRegistryAddress, authorityAddress, vaultAddress } from "../../src/internal/perps/pda.js";
-import { decodePerpsAccount, decodePerpsAgentRegistry, MalformedPerpsAccountError, MalformedPerpsAgentRegistryError } from "../../src/internal/perps/state.js";
+import { cancelWithdrawInstruction, createAccountInstruction, depositInstruction, executeWithdrawInstruction, requestWithdrawInstruction, setAgentInstruction, withdrawInstruction, type PerpsKeys } from "../../src/internal/perps/instructions.js";
+import { accountAddress, authorityAddress, vaultAddress } from "../../src/internal/perps/pda.js";
+import { decodePerpsAccount, MalformedPerpsAccountError } from "../../src/internal/perps/state.js";
 import { fakePubkey } from "./synthetic.js";
 
 // The perps program's ABI as `perps/program/src` states it: instruction data byte for byte, account metas in
@@ -49,11 +49,6 @@ function source(path: string): string {
 }
 
 describe("addresses", () => {
-  it("derives the additional registry as the native program's golden vector", () => {
-    expect(bytesToHex(agentRegistryAddress(hexToBytes("11".repeat(32)), hexToBytes("22".repeat(32)), hexToBytes("33".repeat(32))))).toBe("cc9d462466cb6b83e11b96e629a6f4669ff56efc9d66e3cac5e595cb2d17c64a");
-    expect(agentRegistryAddress(KEYS.programId, KEYS.exchange, OWNER)).not.toEqual(accountAddress(KEYS.programId, KEYS.exchange, OWNER));
-    expect(agentRegistryAddress(KEYS.programId, KEYS.exchange, OWNER)).not.toEqual(agentRegistryAddress(KEYS.programId, KEYS.exchange, AGENT));
-  });
   it("derives the vault, its authority and an owner's account as the chain holds them", () => {
     expect(VAULT).toBe("cdfab2c5ddd618b9bd66dd237b28abc3fab3fefc92d98a2270dd8d3241fe1058");
     expect(AUTHORITY).toBe("c1cbb00a77149b343c4a2dc31e8abc29255abe0106e3e942c92d34cb7ddb630a");
@@ -62,21 +57,6 @@ describe("addresses", () => {
 });
 
 describe("instructions", () => {
-  it("appends RegisterAgent and RevokeAgent at tags 10 and 11, with the native golden bytes and metas", () => {
-    const keys: PerpsKeys = { programId: hexToBytes("11".repeat(32)), exchange: hexToBytes("22".repeat(32)) };
-    const owner = hexToBytes("33".repeat(32));
-    const agent = hexToBytes("44".repeat(32));
-    const registry = "cc9d462466cb6b83e11b96e629a6f4669ff56efc9d66e3cac5e595cb2d17c64a";
-    const collateral = bytesToHex(accountAddress(keys.programId, keys.exchange, owner));
-    const register = registerAgentInstruction(keys, { owner, agent, expiresAt: 0x0102_0304_0506_0708n });
-    expect(bytesToHex(register.data)).toBe(`0a${"44".repeat(32)}0807060504030201`);
-    expect(metas(register)).toEqual([`${"33".repeat(32)} s w`, "22".repeat(32), collateral, `${registry} w`, SYSTEM]);
-    const revoke = revokeAgentInstruction(keys, { owner, agent });
-    expect(bytesToHex(revoke.data)).toBe(`0b${"44".repeat(32)}`);
-    expect(metas(revoke)).toEqual([`${"33".repeat(32)} s`, "22".repeat(32), `${collateral} w`, `${registry} w`]);
-    const variants = [...source("program/src/instruction.rs").matchAll(/^ {4}([A-Z][A-Za-z]+)[ ,{]/gm)].map((match) => match[1]);
-    expect(variants.slice(10, 12)).toEqual(["RegisterAgent", "RevokeAgent"]);
-  });
   it("CreateAccount: tag 2 and the owner; payer, exchange, account, system program", () => {
     const ix = createAccountInstruction(KEYS, { payer: OWNER, owner: OWNER });
     expect(bytesToHex(ix.program_id)).toBe(PROGRAM);
@@ -115,10 +95,9 @@ describe("instructions", () => {
     expect(metas(execute)).toEqual([`${bytesToHex(OWNER)} s`, `${EXCHANGE} w`, `${ACCOUNT} w`, `${VAULT} w`, AUTHORITY, `${bytesToHex(TOKEN_ACCOUNT)} w`, TOKEN]);
   });
 
-  it("keeps existing variant tags when new instructions are appended", () => {
+  it("carries the variant tags in the enum's declaration order", () => {
     const variants = [...source("program/src/instruction.rs").matchAll(/^ {4}([A-Z][A-Za-z]+)[ ,{]/gm)].map((match) => match[1]);
-    const existing = ["Init", "SetConfig", "CreateAccount", "SetAgent", "Deposit", "Withdraw", "RequestWithdraw", "CancelWithdraw", "ExecuteWithdraw", "Settle"];
-    expect(variants.slice(0, existing.length)).toEqual(existing);
+    expect(variants).toEqual(["Init", "SetConfig", "CreateAccount", "SetAgent", "Deposit", "Withdraw", "RequestWithdraw", "CancelWithdraw", "ExecuteWithdraw", "Settle"]);
   });
 });
 
@@ -151,47 +130,29 @@ describe("the collateral account", () => {
   });
 });
 
-describe("additional agent registry", () => {
-  // Matches `agent_registry_layout_and_bytes_are_frozen` in the native program.
-  const vector = "50584147454e5431" + "22".repeat(32) + "33".repeat(32) + "ff01000000000000" +
-    "44".repeat(32) + "0807060504030201" + "00".repeat(240) + "55".repeat(32) + "ff".repeat(8);
-
-  it("decodes the native 400-byte vector, including empty slots and signed expiries", () => {
-    const registry = decodePerpsAgentRegistry(hexToBytes(vector));
-    expect(registry).toEqual({
-      exchange: hexToBytes("22".repeat(32)), owner: hexToBytes("33".repeat(32)), bump: 255, version: 1,
-      grants: [
-        { agent: hexToBytes("44".repeat(32)), expiresAt: 0x0102_0304_0506_0708n },
-        ...Array.from({ length: 6 }, () => ({ agent: new Uint8Array(32), expiresAt: 0n })),
-        { agent: hexToBytes("55".repeat(32)), expiresAt: -1n },
-      ],
-    });
-  });
-
-  it("refuses another length, discriminator or version", () => {
-    expect(() => decodePerpsAgentRegistry(hexToBytes(vector).subarray(1))).toThrow(MalformedPerpsAgentRegistryError);
-    expect(() => decodePerpsAgentRegistry(hexToBytes(`00${vector.slice(2)}`))).toThrow(MalformedPerpsAgentRegistryError);
-    const unknown = hexToBytes(vector);
-    unknown[73] = 2;
-    expect(() => decodePerpsAgentRegistry(unknown)).toThrow(MalformedPerpsAgentRegistryError);
-  });
-});
-
 describe("signed messages", () => {
-  it("signs under every tag the engine declares but the maker's quotes", () => {
+  it("signs under every tag the engine declares", () => {
     const declared = [...source("crates/core/src/message.rs").matchAll(/const TAG: &'static str = "([^"]+)";/g)].map(([, tag]) => tag);
-    expect(declared).toEqual(["arch-perps/quote/v1", "arch-perps/quotes/v1", RFQ_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_V2_TAG, CANCEL_TAG, MARGIN_TAG, LEVERAGE_TAG, AUTH_TAG]);
+    expect(declared).toEqual([RFQ_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_V2_TAG, CANCEL_TAG, MARGIN_TAG, LEVERAGE_TAG, AUTH_TAG, API_KEY_APPROVE_TAG, API_KEY_REVOKE_TAG, BUILDER_FEE_APPROVE_TAG]);
     const v1 = (name: string): string | undefined => new RegExp(`pub const ${name}: &str = "([^"]+)";`).exec(source("crates/core/src/message.rs"))?.[1];
     expect([v1("ORDER_V1_TAG"), v1("ORDER_WITH_EXITS_V1_TAG")]).toEqual([ORDER_TAG, ORDER_WITH_EXITS_TAG]);
   });
 
   it("carries an order's fields in the order the engine declares them", () => {
     const body = /pub struct Order \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
-    expect([...body.matchAll(/^ {4}pub (\w+):/gm)].map(([, field]) => field)).toEqual(["account", "market", "side", "lots", "kind", "limit_price", "reduce_only", "expires_at_ms", "nonce", "isolated_margin", "slippage_margin"]);
+    expect([...body.matchAll(/^ {4}pub (\w+):/gm)].map(([, field]) => field)).toEqual(["account", "market", "side", "lots", "kind", "limit_price", "reduce_only", "expires_at_ms", "nonce", "isolated_margin", "slippage_margin", "builder"]);
+    const builder = /pub struct BuilderFee \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
+    expect([...builder.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["builder: Key", "fee_ppm: u32"]);
+    const approveBuilder = /pub struct ApproveBuilderFee \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
+    expect([...approveBuilder.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["account: Key", "builder: Key", "max_fee_ppm: u32", "expires_at_ms: u64", "nonce: u64"]);
     const adjust = /pub struct AdjustMargin \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
     expect([...adjust.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["account: Key", "market: u16", "delta: i64", "nonce: u64"]);
     const leverage = /pub struct SetLeverage \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
     expect([...leverage.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["account: Key", "market: u16", "leverage_x100: u32", "nonce: u64"]);
+    const approve = /pub struct ApproveApiKey \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
+    expect([...approve.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["account: Key", "agent: Key", "valid_until_ms: u64", "expires_at_ms: u64", "nonce: u64"]);
+    const revoke = /pub struct RevokeApiKey \{([\s\S]*?)\n\}/.exec(source("crates/core/src/message.rs"))?.[1] ?? "";
+    expect([...revoke.matchAll(/^ {4}pub (\w+): (\w+)/gm)].map(([, field, type]) => `${field ?? ""}: ${type ?? ""}`)).toEqual(["account: Key", "agent: Key", "expires_at_ms: u64", "nonce: u64"]);
   });
 });
 

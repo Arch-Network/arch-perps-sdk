@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { compareDecimals, ratioOf } from "../domain/decimal.js";
 import { InvalidArgumentError } from "../domain/errors.js";
-import { atomsOfPrice, averagePrice, perpsBreakeven, perpsOrderBreakeven, perpsOrderFit, perpsTakerFee, crossInitialPpmOf, leverageHundredths, leveragePpm, liquidationPriceAtoms, lotsOfSize, marginBehindAtoms, marketUnits, orderLots, perpsAdjustedLiquidationPrice, perpsCloseSize, perpsCrossLiquidationPrice, perpsFundingSecondsLeft, perpsInitialMargin, perpsSizeSharePercent, perpsIsolatedMargin, perpsLiquidationPrice, perpsOpenLiquidationPrice, perpsMaxIsolatedSize, perpsMaxMarketSize, perpsMaxSize, perpsLimitPrice, perpsMidPrice, perpsNotional, perpsOrderSize, perpsPositionAt, perpsQuotedPrice, perpsQuotedSizeForNotional, perpsReverse, perpsSizeForNotional, perpsSlippagePercent, perpsSpreadPercent, perpsTpSlBasis, perpsTpSlCloseSize, perpsTpSlMovable, perpsTpSlOrders, perpsTpSlPnl, perpsTpSlTrigger, perpsWorstPrice, ppmCeil, priceOfAtoms, returnOnMarginHundredths, sizeOfLots, worstPriceAtoms, perpsOpenInterestShare, perpsSpread, perpsTiersUpTo } from "./math.js";
+import { atomsOfPrice, averagePrice, perpsBreakeven, perpsOrderBreakeven, perpsOrderFit, perpsTakerFee, crossInitialPpmOf, leverageHundredths, leveragePpm, liquidationPriceAtoms, lotsOfSize, marginBehindAtoms, marketUnits, orderLots, perpsAdjustedLiquidationPrice, perpsCloseSize, perpsCrossLiquidationPrice, perpsFundingSecondsLeft, perpsInitialMargin, perpsSizeSharePercent, perpsIsolatedMargin, perpsLiquidationPrice, perpsOpenLiquidationPrice, perpsMaxIsolatedSize, perpsMaxMarketSize, perpsMaxSize, perpsLimitPrice, perpsMidPrice, perpsNotional, perpsOrderSize, perpsPositionAt, perpsQuotedPrice, perpsQuotedSizeForNotional, perpsReverse, perpsSizeForNotional, perpsSlippagePercent, perpsSpreadPercent, perpsTpSlBasis, perpsTpSlCloseSize, perpsTpSlMovable, perpsTpSlOrders, perpsTpSlPnl, perpsTpSlTrigger, perpsWorstPrice, ppmCeil, priceOfAtoms, returnOnMarginHundredths, sizeOfLots, worstPriceAtoms, perpsOpenInterestShare, perpsSpread, unitsOfMarket, type PerpsOrderPrices } from "./math.js";
 import type { PerpsMarket, PerpsOpenOrder, PerpsPosition, PerpsTradingAccount } from "./core-types.js";
 
 // BTC at 0.0001 BTC lots against a 6-decimal collateral, as `perps/crates/core/src/lib.rs`'s own tests price it:
@@ -20,7 +20,6 @@ const MARKET: PerpsMarket = {
   markAt: "2026-11-19T00:00:00.000Z",
   bid: "99990",
   ask: "100010",
-  tiers: [{ maxSize: "1", bid: "99990", ask: "100010" }],
   fundingRatePercentPerHour: "0.001",
   fundingRatePercentPer8Hours: "0.008",
   fundingRatePercentPerYear: "8.76",
@@ -41,6 +40,30 @@ const MARKET: PerpsMarket = {
   lotSize: "0.0001",
   split: null,
 };
+
+/**
+ * A maker curve priced in steps, as `PerpsOrderPrices` states one: a size at the first step that covers it, none past
+ * the last. Each step's ask rises and its bid falls, so a range of lots is cheapest and dearest at its ends.
+ */
+function stepped(market: PerpsMarket, steps: readonly { readonly maxSize: string; readonly bid: string; readonly ask: string }[], midpoint = "100000"): PerpsOrderPrices {
+  const units = unitsOfMarket(market);
+  const priceAt = (side: "buy" | "sell", size: string): string | null => {
+    const step = steps.find((listed) => compareDecimals(size, listed.maxSize) <= 0);
+    return step === undefined ? null : side === "buy" ? step.ask : step.bid;
+  };
+  const last = steps.at(-1);
+  if (last === undefined) throw new Error("a curve has a step");
+  return {
+    maxSize: last.maxSize,
+    midpoint,
+    priceAt,
+    bounds(side, from, to) {
+      const [first, end] = [priceAt(side, sizeOfLots(from, units)), priceAt(side, sizeOfLots(to, units))];
+      if (first === null || end === null) return null;
+      return compareDecimals(first, end) <= 0 ? { low: first, high: end } : { low: end, high: first };
+    },
+  };
+}
 
 describe("units", () => {
   it("states a lot as an exact decimal of a unit, or refuses the market", () => {
@@ -96,25 +119,26 @@ describe("perpsCloseSize", () => {
 
 describe("perpsOrderFit", () => {
   const held = (position: Partial<PerpsPosition>): Pick<PerpsPosition, "side" | "size" | "marginMode"> => ({ side: "long", size: "0.5", marginMode: "isolated", ...position });
+  const quoted = stepped(MARKET, [{ maxSize: "1", bid: "99990", ask: "100010" }]);
   const order = (terms: Partial<Parameters<typeof perpsOrderFit>[1]>): Parameters<typeof perpsOrderFit>[1] => ({ type: "market", side: "sell", size: "0.6", reduceOnly: false, ...terms });
 
   it("refuses an order that would turn an isolated position around where the engine tests it, at a fill as the order arrives, and takes one that closes it or less, grows it, or meets a cross one", () => {
     const flip = { ok: false, reason: "isolated-flip", held: "0.5" };
     expect(perpsOrderFit(MARKET, order({ type: "market" }), held({}))).toEqual(flip);
-    // A limit sell the maker's bid of 99,990 already meets fills as it arrives; one named with no price is weighed as that.
-    for (const limitPrice of ["99990", "99989.999", "90000", null]) expect(perpsOrderFit(MARKET, order({ type: "limit", limitPrice }), held({}))).toEqual(flip);
-    expect(perpsOrderFit(MARKET, order({ type: "limit" }), held({}))).toEqual(flip);
-    expect(perpsOrderFit(MARKET, order({ type: "limit", side: "buy", limitPrice: "100010" }), held({ side: "short" }))).toEqual(flip);
+    // A limit sell the curve's bid of 99,990 already meets fills as it arrives; one named with no price is weighed as that.
+    for (const limitPrice of ["99990", "99989.999", "90000", null]) expect(perpsOrderFit(MARKET, order({ type: "limit", limitPrice }), held({}), quoted)).toEqual(flip);
+    expect(perpsOrderFit(MARKET, order({ type: "limit" }), held({}), quoted)).toEqual(flip);
+    expect(perpsOrderFit(MARKET, order({ type: "limit", side: "buy", limitPrice: "100010" }), held({ side: "short" }), quoted)).toEqual(flip);
   });
 
   it("takes a stop for more than an isolated position holds, and a limit order that rests: the engine weighs either against the position held when it fills", () => {
     // 0.5 BTC long, isolated: a sell stop for 0.6 that is not reduce-only rests.
     expect(perpsOrderFit(MARKET, order({ type: "stop" }), held({}))).toEqual({ ok: true });
-    for (const limitPrice of ["99990.01", "100000", "250000"]) expect(perpsOrderFit(MARKET, order({ type: "limit", limitPrice }), held({}))).toEqual({ ok: true });
-    expect(perpsOrderFit(MARKET, order({ type: "limit", side: "buy", limitPrice: "100009.99" }), held({ side: "short" }))).toEqual({ ok: true });
-    // No tier covers the size, so the maker fills none of it as it arrives.
-    expect(perpsOrderFit(MARKET, order({ type: "limit", size: "1.2", limitPrice: "90000" }), held({}))).toEqual({ ok: true });
-    expect(() => perpsOrderFit(MARKET, order({ type: "limit", limitPrice: "cheap" }), held({}))).toThrow(InvalidArgumentError);
+    for (const limitPrice of ["99990.01", "100000", "250000"]) expect(perpsOrderFit(MARKET, order({ type: "limit", limitPrice }), held({}), quoted)).toEqual({ ok: true });
+    expect(perpsOrderFit(MARKET, order({ type: "limit", side: "buy", limitPrice: "100009.99" }), held({ side: "short" }), quoted)).toEqual({ ok: true });
+    // The curve prices no such size, so none of it fills as it arrives.
+    expect(perpsOrderFit(MARKET, order({ type: "limit", size: "1.2", limitPrice: "90000" }), held({}), quoted)).toEqual({ ok: true });
+    expect(() => perpsOrderFit(MARKET, order({ type: "limit", limitPrice: "cheap" }), held({}), quoted)).toThrow(InvalidArgumentError);
   });
 
   it("takes an order of any type that closes an isolated position or less, grows it, or meets a cross one", () => {
@@ -173,18 +197,18 @@ describe("perpsReverse", () => {
 });
 
 describe("perpsQuotedPrice", () => {
-  const tiered: PerpsMarket = { ...MARKET, tiers: [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "3", bid: "99950", ask: "100050" }] };
+  const curve = stepped(MARKET, [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "3", bid: "99950", ask: "100050" }]);
 
-  it("is the first tier that takes the size: its ask for a buy, its bid for a sell", () => {
-    expect(perpsQuotedPrice(tiered, "buy", "0.5")).toBe("100010");
-    expect(perpsQuotedPrice(tiered, "sell", "1")).toBe("99990");
-    expect(perpsQuotedPrice(tiered, "buy", "1.0001")).toBe("100050");
-    expect(perpsQuotedPrice(tiered, "sell", "3")).toBe("99950");
+  it("is the curve's price for the size: its ask for a buy, its bid for a sell", () => {
+    expect(perpsQuotedPrice(MARKET, "buy", "0.5", curve)).toBe("100010");
+    expect(perpsQuotedPrice(MARKET, "sell", "1", curve)).toBe("99990");
+    expect(perpsQuotedPrice(MARKET, "buy", "1.0001", curve)).toBe("100050");
+    expect(perpsQuotedPrice(MARKET, "sell", "3", curve)).toBe("99950");
   });
 
-  it("is nothing past the largest tier, or while the maker is not quoting", () => {
-    expect(perpsQuotedPrice(tiered, "buy", "3.0001")).toBeNull();
-    expect(perpsQuotedPrice({ ...MARKET, tiers: [] }, "sell", "0.001")).toBeNull();
+  it("is nothing past the curve's largest size, or without a curve", () => {
+    expect(perpsQuotedPrice(MARKET, "buy", "3.0001", curve)).toBeNull();
+    expect(perpsQuotedPrice(MARKET, "sell", "0.001")).toBeNull();
   });
 });
 
@@ -315,12 +339,12 @@ describe("an order sized by its value in the collateral", () => {
   // The three listed markets at prices on their own grids: 10,000, 1,000 and 100 lots to the unit, over 6 decimals.
   const ETH: PerpsMarket = { ...MARKET, id: 1, symbol: "ETH-PERP", baseSymbol: "ETH", lotSize: "0.001", maxOrderSize: "250" };
   const SOL: PerpsMarket = { ...MARKET, id: 2, symbol: "SOL-PERP", baseSymbol: "SOL", lotSize: "0.01", maxOrderSize: "5000" };
-  const tiered: PerpsMarket = { ...MARKET, tiers: [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "3", bid: "99950", ask: "100050" }] };
+  const curve = stepped(MARKET, [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "3", bid: "99950", ask: "100050" }]);
 
   it("is the most whole lots the value buys at the price, rounded down and never up", () => {
-    expect(perpsSizeForNotional(MARKET, "1000", "100000")).toEqual({ ok: true, size: "0.01", price: "100000", bound: "lot" });
+    expect(perpsSizeForNotional(MARKET, "1000", "100000")).toEqual({ ok: true, size: "0.01", price: "100000" });
     // A lot is 10 at 100,000: 1,009.99 is 100.999 lots.
-    expect(perpsSizeForNotional(MARKET, "1009.99", "100000")).toEqual({ ok: true, size: "0.01", price: "100000", bound: "lot" });
+    expect(perpsSizeForNotional(MARKET, "1009.99", "100000")).toEqual({ ok: true, size: "0.01", price: "100000" });
     expect(perpsSizeForNotional(MARKET, "1010", "100000")).toMatchObject({ size: "0.0101" });
     // A lot is 6.368096 at 63,680.96: exactly that buys one, an atom less none, and 100 buys 15.7.
     expect(perpsSizeForNotional(MARKET, "6.368096", "63680.96")).toMatchObject({ size: "0.0001" });
@@ -340,7 +364,7 @@ describe("an order sized by its value in the collateral", () => {
       [SOL, "75.3801", "25000.5", "331.65", "331.66"],
     ];
     for (const [market, price, notional, size, next] of cases) {
-      expect(perpsSizeForNotional(market, notional, price)).toEqual({ ok: true, size, price, bound: "lot" });
+      expect(perpsSizeForNotional(market, notional, price)).toEqual({ ok: true, size, price });
       expect([compareDecimals(perpsNotional(market, size, price), notional), compareDecimals(perpsNotional(market, next, price), notional)]).toEqual([-1, 1]);
     }
   });
@@ -352,7 +376,7 @@ describe("an order sized by its value in the collateral", () => {
     // The largest order is 10 BTC: 1,000,000 at 100,000, and one lot's 10 more is past it.
     expect(perpsSizeForNotional(MARKET, "1000009.99", "100000")).toMatchObject({ size: "10" });
     expect(perpsSizeForNotional(MARKET, "1000010", "100000")).toEqual({ ok: false, reason: "above-max" });
-    expect([perpsSizeForNotional(SOL, "376900.5", "75.3801"), perpsSizeForNotional(SOL, "376901.26", "75.3801")]).toEqual([{ ok: true, size: "5000", price: "75.3801", bound: "lot" }, { ok: false, reason: "above-max" }]);
+    expect([perpsSizeForNotional(SOL, "376900.5", "75.3801"), perpsSizeForNotional(SOL, "376901.26", "75.3801")]).toEqual([{ ok: true, size: "5000", price: "75.3801" }, { ok: false, reason: "above-max" }]);
     expect([perpsSizeForNotional(MARKET, "1000", null), perpsSizeForNotional(MARKET, "1000", "0"), perpsSizeForNotional(MARKET, "1000", "0.004")]).toEqual(Array(3).fill({ ok: false, reason: "no-price" }));
     // What was typed is read before the price is asked for.
     expect(perpsSizeForNotional(MARKET, "abc", null)).toEqual({ ok: false, reason: "malformed" });
@@ -362,36 +386,37 @@ describe("an order sized by its value in the collateral", () => {
 
   it("counts a market order at the maker's price for the size it comes to", () => {
     // A lot is 10.001 at the 100,010 ask and 9.999 at the 99,990 bid.
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "50005")).toEqual({ ok: true, size: "0.5", price: "100010", bound: "lot" });
-    expect(perpsQuotedSizeForNotional(tiered, "sell", "50005")).toEqual({ ok: true, size: "0.5001", price: "99990", bound: "lot" });
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "100010")).toEqual({ ok: true, size: "1", price: "100010", bound: "lot" });
-    // Past the first tier's 1 BTC the second's price counts: 10.005 a lot to buy, 9.995 to sell.
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "200100")).toEqual({ ok: true, size: "2", price: "100050", bound: "lot" });
-    expect(perpsQuotedSizeForNotional(tiered, "sell", "100000")).toEqual({ ok: true, size: "1.0005", price: "99950", bound: "lot" });
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "300150")).toEqual({ ok: true, size: "3", price: "100050", bound: "lot" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "50005", curve)).toEqual({ ok: true, size: "0.5", price: "100010" });
+    expect(perpsQuotedSizeForNotional(MARKET, "sell", "50005", curve)).toEqual({ ok: true, size: "0.5001", price: "99990" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "100010", curve)).toEqual({ ok: true, size: "1", price: "100010" });
+    // Past the first step's 1 BTC the second's price counts: 10.005 a lot to buy, 9.995 to sell.
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "200100", curve)).toEqual({ ok: true, size: "2", price: "100050" });
+    expect(perpsQuotedSizeForNotional(MARKET, "sell", "100000", curve)).toEqual({ ok: true, size: "1.0005", price: "99950" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "300150", curve)).toEqual({ ok: true, size: "3", price: "100050" });
     for (const [side, notional] of [["buy", "50005"], ["sell", "50005"], ["buy", "200100"], ["sell", "100000"], ["buy", "100030"]] as const) {
-      const sized = perpsQuotedSizeForNotional(tiered, side, notional);
+      const sized = perpsQuotedSizeForNotional(MARKET, side, notional, curve);
       if (!sized.ok) throw new Error("no size");
-      expect(perpsQuotedPrice(tiered, side, sized.size)).toBe(sized.price);
-      expect(compareDecimals(perpsNotional(tiered, sized.size, sized.price), notional)).toBeLessThanOrEqual(0);
+      expect(perpsQuotedPrice(MARKET, side, sized.size, curve)).toBe(sized.price);
+      expect(compareDecimals(perpsNotional(MARKET, sized.size, sized.price), notional)).toBeLessThanOrEqual(0);
     }
   });
 
-  it("is a tier, whole, where the value fills it and buys no more at the next tier's price", () => {
-    // 100,030 is 1.0002 BTC at 100,010, more than that tier takes, and 0.9998 BTC at the next one's 100,050.
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "100030")).toEqual({ ok: true, size: "1", price: "100010", bound: "tier" });
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "100060.004")).toEqual({ ok: true, size: "1", price: "100010", bound: "tier" });
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "100060.005")).toEqual({ ok: true, size: "1.0001", price: "100050", bound: "lot" });
+  it("takes the most lots the value buys where a dearer price starts past them", () => {
+    // 100,030 is 1.0002 BTC at 100,010, more than that price holds, and 0.9998 BTC at the next one's 100,050.
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "100030", curve)).toEqual({ ok: true, size: "1", price: "100010" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "100060.004", curve)).toEqual({ ok: true, size: "1", price: "100010" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "100060.005", curve)).toEqual({ ok: true, size: "1.0001", price: "100050" });
   });
 
   it("says why a value is no market order", () => {
-    expect([perpsQuotedSizeForNotional(tiered, "buy", "x"), perpsQuotedSizeForNotional(tiered, "buy", "0"), perpsQuotedSizeForNotional(tiered, "buy", "10")]).toEqual([{ ok: false, reason: "malformed" }, { ok: false, reason: "zero" }, { ok: false, reason: "below-lot" }]);
-    // No tier takes 4 BTC, which is still an order; 11 BTC is more than the market's largest.
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "400200")).toEqual({ ok: false, reason: "no-price" });
-    expect(perpsQuotedSizeForNotional(tiered, "buy", "1100550")).toEqual({ ok: false, reason: "above-max" });
-    expect(perpsQuotedSizeForNotional({ ...MARKET, tiers: [] }, "sell", "1000")).toEqual({ ok: false, reason: "no-price" });
-    // A tier that takes more than the market's largest order is still held to it.
-    expect(perpsQuotedSizeForNotional({ ...MARKET, maxOrderSize: "0.5" }, "buy", "60006")).toEqual({ ok: false, reason: "above-max" });
+    expect([perpsQuotedSizeForNotional(MARKET, "buy", "x", curve), perpsQuotedSizeForNotional(MARKET, "buy", "0", curve), perpsQuotedSizeForNotional(MARKET, "buy", "10", curve)]).toEqual([{ ok: false, reason: "malformed" }, { ok: false, reason: "zero" }, { ok: false, reason: "below-lot" }]);
+    // The curve ends at 3 BTC, which 4 BTC's worth is past while still an order the market takes: no price for it.
+    // 11 BTC is more than the market's largest.
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "400200", curve)).toEqual({ ok: false, reason: "no-price" });
+    expect(perpsQuotedSizeForNotional(MARKET, "buy", "1100550", curve)).toEqual({ ok: false, reason: "above-max" });
+    expect(perpsQuotedSizeForNotional(MARKET, "sell", "1000")).toEqual({ ok: false, reason: "no-price" });
+    // A curve that prices more than the market's largest order is still held to it.
+    expect(perpsQuotedSizeForNotional({ ...MARKET, maxOrderSize: "0.5" }, "buy", "60006", curve)).toEqual({ ok: false, reason: "above-max" });
   });
 });
 
@@ -589,21 +614,6 @@ describe("the largest order beside a taker fee", () => {
   });
 });
 
-describe("perpsTiersUpTo", () => {
-  const tiered = { ...MARKET, tiers: [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "3", bid: "99950", ask: "100050" }] };
-
-  it("sums the tiers up to the one that covers the size, each at its own price", () => {
-    expect(perpsTiersUpTo(tiered, "buy", "3")).toEqual({ size: "4", notional: "400160" });
-    expect(perpsTiersUpTo(tiered, "sell", "2")).toEqual({ size: "4", notional: "399840" });
-    expect(perpsTiersUpTo(tiered, "buy", "0.5")).toEqual({ size: "1", notional: "100010" });
-  });
-
-  it("has nothing to state past the largest tier, or while the maker is not quoting", () => {
-    expect(perpsTiersUpTo(tiered, "buy", "5")).toBeNull();
-    expect(perpsTiersUpTo({ ...MARKET, tiers: [] }, "buy", "1")).toBeNull();
-  });
-});
-
 describe("perpsFundingSecondsLeft", () => {
   it("counts the whole seconds to the turn of the UTC hour, when the engine charges funding", () => {
     const hour = Date.parse("2026-12-08T14:00:00.000Z");
@@ -633,7 +643,7 @@ describe("perpsSizeSharePercent", () => {
 });
 
 describe("perpsSpread", () => {
-  it("states the smallest tier's ask less its bid as a price", () => {
+  it("states the $1,000 ask less its bid as a price", () => {
     expect(perpsSpread(MARKET)).toBe("20");
     expect(perpsSpread({ ...MARKET, bid: "63867.67", ask: "63880.45" })).toBe("12.78");
     expect(perpsSpread({ ...MARKET, bid: "100000", ask: "100000" })).toBe("0");
@@ -646,65 +656,66 @@ describe("perpsSpread", () => {
 });
 
 describe("perpsMaxMarketSize", () => {
-  // Two tiers, as the maker quotes them: the second asks 100 more a unit than the first.
-  const TIERED = { ...MARKET, takerFeePercent: "0.02", tiers: [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "10", bid: "99890", ask: "100110" }] };
+  // Two steps of the curve: past 1 BTC it asks 100 more a unit.
+  const CHARGED = { ...MARKET, takerFeePercent: "0.02" };
+  const curve = stepped(CHARGED, [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "10", bid: "99890", ask: "100110" }]);
   const atoms = (value: string): bigint => {
     const [whole, part = ""] = value.split(".");
     return BigInt(`${whole}${part.padEnd(6, "0")}`);
   };
   // The engine's cross test for a buy filled at `price` from flat: margin at the mark, what the fill gives up, and the fee.
   const crossCost = (size: string, price: string): bigint =>
-    atoms(perpsInitialMargin(TIERED, size, TIERED.markPrice)) + atoms(perpsNotional(TIERED, size, price)) - atoms(perpsNotional(TIERED, size, TIERED.markPrice)) + atoms(perpsTakerFee(TIERED, size, price)!);
+    atoms(perpsInitialMargin(CHARGED, size, CHARGED.markPrice)) + atoms(perpsNotional(CHARGED, size, price)) - atoms(perpsNotional(CHARGED, size, CHARGED.markPrice)) + atoms(perpsTakerFee(CHARGED, size, price)!);
 
-  it("weighs a size past the first tier at the tier it is quoted in, and at the worst price that tier allows", () => {
+  it("weighs a size past the first step at the step it is quoted in, and at the worst price that step allows", () => {
     const free = "8000";
-    const most = perpsMaxMarketSize(TIERED, free, "buy", "0.5", { mode: "cross" });
+    const most = perpsMaxMarketSize(CHARGED, free, "buy", "0.5", { mode: "cross" }, curve);
     expect(compareDecimals(most, "1")).toBe(1);
-    expect(perpsQuotedPrice(TIERED, "buy", most)).toBe("100110");
-    expect(crossCost(most, perpsWorstPrice(TIERED, "buy", "100110", "0.5"))).toBeLessThanOrEqual(atoms(free));
-    // Sized at the first tier's quote, as the ticket did, the same collateral states a size the second tier's fill refuses.
-    const atFirst = perpsMaxSize(TIERED, free, "100010", "buy");
-    expect(perpsQuotedPrice(TIERED, "buy", atFirst)).toBe("100110");
+    expect(perpsQuotedPrice(CHARGED, "buy", most, curve)).toBe("100110");
+    expect(crossCost(most, perpsWorstPrice(CHARGED, "buy", "100110", "0.5"))).toBeLessThanOrEqual(atoms(free));
+    // Sized at the first step's quote, as the ticket did, the same collateral states a size the second step's fill refuses.
+    const atFirst = perpsMaxSize(CHARGED, free, "100010", "buy");
+    expect(perpsQuotedPrice(CHARGED, "buy", atFirst, curve)).toBe("100110");
     expect(crossCost(atFirst, "100110")).toBeGreaterThan(atoms(free));
   });
 
-  it("takes the first tier whole where the next tier's worst price fits less than it", () => {
-    // One unit costs 5,530.15 at the first tier's worst price and 5,630.67 at the second's.
-    expect(perpsMaxSize(TIERED, "5600", perpsWorstPrice(TIERED, "buy", "100110", "0.5"), "buy")).toBe("0.9945");
-    expect(perpsMaxMarketSize(TIERED, "5600", "buy", "0.5", { mode: "cross" })).toBe("1");
-    expect(perpsMaxMarketSize(TIERED, "5100", "buy", "0.5", { mode: "cross" })).toBe(perpsMaxSize(TIERED, "5100", "100510.05", "buy"));
+  it("takes the first step whole where the next step's worst price fits less than it", () => {
+    // One unit costs 5,530.15 at the first step's worst price and 5,630.67 at the second's.
+    expect(perpsMaxSize(CHARGED, "5600", perpsWorstPrice(CHARGED, "buy", "100110", "0.5"), "buy")).toBe("0.9945");
+    expect(perpsMaxMarketSize(CHARGED, "5600", "buy", "0.5", { mode: "cross" }, curve)).toBe("1");
+    expect(perpsMaxMarketSize(CHARGED, "5100", "buy", "0.5", { mode: "cross" }, curve)).toBe(perpsMaxSize(CHARGED, "5100", "100510.05", "buy"));
   });
 
-  it("states the isolated size whose margin at the worst price and fee at the quote fit, and nothing with no tier", () => {
-    const most = perpsMaxMarketSize(TIERED, "8000", "sell", "0.5", { mode: "isolated", leverage: "20" });
-    const worst = perpsWorstPrice(TIERED, "sell", perpsQuotedPrice(TIERED, "sell", most)!, "0.5");
-    expect(atoms(perpsIsolatedMargin(TIERED, "sell", most, worst, "20")) + atoms(perpsTakerFee(TIERED, most, perpsQuotedPrice(TIERED, "sell", most)!)!)).toBeLessThanOrEqual(atoms("8000"));
+  it("states the isolated size whose margin at the worst price and fee at the quote fit", () => {
+    const most = perpsMaxMarketSize(CHARGED, "8000", "sell", "0.5", { mode: "isolated", leverage: "20" }, curve);
+    const worst = perpsWorstPrice(CHARGED, "sell", perpsQuotedPrice(CHARGED, "sell", most, curve)!, "0.5");
+    expect(atoms(perpsIsolatedMargin(CHARGED, "sell", most, worst, "20")) + atoms(perpsTakerFee(CHARGED, most, perpsQuotedPrice(CHARGED, "sell", most, curve)!)!)).toBeLessThanOrEqual(atoms("8000"));
   });
 
-  it("leaves a later tier's size to the earlier tier that prices it", () => {
+  it("leaves a later step's size to the earlier step that prices it", () => {
     // Both bids stay above the mark at their worst prices, so a unit asks 5,000 of margin at either. The fee is reserved
-    // at 102,510 in the first tier (20.502) and 101,505 in the second (20.301): 5,020.35 fits 1 BTC at the second, which
+    // at 102,510 in the first step (20.502) and 101,505 in the second (20.301): 5,020.35 fits 1 BTC at the second, which
     // the first prices, and a fill at its 102,000 bid asks 5,020.40.
-    const selling = { ...TIERED, tiers: [{ maxSize: "1", bid: "102000", ask: "102010" }, { maxSize: "10", bid: "101000", ask: "101010" }] };
+    const sellingCurve = stepped(CHARGED, [{ maxSize: "1", bid: "102000", ask: "102010" }, { maxSize: "10", bid: "101000", ask: "101010" }]);
     const isolated = { mode: "isolated", leverage: "20" } as const;
-    expect(perpsMaxIsolatedSize(selling, "5020.35", "sell", perpsWorstPrice(selling, "sell", "101000", "0.5"), "20", "101505")).toBe("1");
-    expect(perpsMaxMarketSize(selling, "5020.35", "sell", "0.5", isolated)).toBe("0.9999");
-    expect(perpsMaxMarketSize(selling, "5020.60", "sell", "0.5", isolated)).toBe("1");
-    expect(perpsMaxMarketSize(selling, "5020.92", "sell", "0.5", isolated)).toBe("1.0001");
+    expect(perpsMaxIsolatedSize(CHARGED, "5020.35", "sell", perpsWorstPrice(CHARGED, "sell", "101000", "0.5"), "20", "101505")).toBe("1");
+    expect(perpsMaxMarketSize(CHARGED, "5020.35", "sell", "0.5", isolated, sellingCurve)).toBe("0.9999");
+    expect(perpsMaxMarketSize(CHARGED, "5020.60", "sell", "0.5", isolated, sellingCurve)).toBe("1");
+    expect(perpsMaxMarketSize(CHARGED, "5020.92", "sell", "0.5", isolated, sellingCurve)).toBe("1.0001");
   });
 
   it("reserves an isolated sell's fee at a fill as far above its quote as the tolerance", () => {
-    const flat = { ...TIERED, tiers: [{ maxSize: "10", bid: "100000", ask: "100000" }] };
+    const flatCurve = stepped(CHARGED, [{ maxSize: "10", bid: "100000", ask: "100000" }]);
     // 5,500 of margin at the 99,500 worst price, and 20.10 of fee at 100,500: a fill at 100,100 pays 20.02.
-    expect(perpsMaxMarketSize(flat, "5520.10", "sell", "0.5", { mode: "isolated", leverage: "20" })).toBe("1");
-    expect(perpsMaxMarketSize(flat, "5520.02", "sell", "0.5", { mode: "isolated", leverage: "20" })).toBe("0.9999");
-    expect(perpsMaxMarketSize({ ...TIERED, tiers: [] }, "8000", "buy", "0.5", { mode: "cross" })).toBe("0");
-    expect(perpsMaxMarketSize(TIERED, "1000000", "buy", "0.5", { mode: "cross", leverage: "2" })).toBe("10");
+    expect(perpsMaxMarketSize(CHARGED, "5520.10", "sell", "0.5", { mode: "isolated", leverage: "20" }, flatCurve)).toBe("1");
+    expect(perpsMaxMarketSize(CHARGED, "5520.02", "sell", "0.5", { mode: "isolated", leverage: "20" }, flatCurve)).toBe("0.9999");
+    expect(perpsMaxMarketSize(CHARGED, "8000", "buy", "0.5", { mode: "cross" })).toBe("0");
+    expect(perpsMaxMarketSize(CHARGED, "1000000", "buy", "0.5", { mode: "cross", leverage: "2" }, curve)).toBe("10");
   });
 });
 
 describe("perpsSpreadPercent", () => {
-  it("states the smallest tier's ask less its bid in percent of the index, to four places and rounded up", () => {
+  it("states the $1,000 ask less its bid in percent of the index, to four places and rounded up", () => {
     // 20 across a 100,000 index is two basis points.
     expect(perpsSpreadPercent(MARKET)).toBe("0.02");
     // 12.78 across 63,874.06 is 0.02000812…%: the fifth place rounds up.
@@ -750,7 +761,7 @@ describe("perpsLimitPrice", () => {
 });
 
 describe("perpsMidPrice and perpsSlippagePercent", () => {
-  const TIERED: PerpsMarket = { ...MARKET, tiers: [...MARKET.tiers, { maxSize: "5", bid: "99900", ask: "100100" }] };
+  const curve = stepped(MARKET, [{ maxSize: "1", bid: "99990", ask: "100010" }, { maxSize: "5", bid: "99900", ask: "100100" }]);
 
   it("states the middle of the smallest size's bid and ask, on the market's price grid", () => {
     expect(perpsMidPrice(MARKET)).toBe("100000");
@@ -760,16 +771,16 @@ describe("perpsMidPrice and perpsSlippagePercent", () => {
   });
 
   it("states how far the maker's price for a size is from the middle, past it on the order's side", () => {
-    expect([perpsSlippagePercent(TIERED, "buy", "0.5"), perpsSlippagePercent(TIERED, "sell", "0.5")]).toEqual(["0.01", "0.01"]);
-    expect([perpsSlippagePercent(TIERED, "buy", "2"), perpsSlippagePercent(TIERED, "sell", "5")]).toEqual(["0.1", "0.1"]);
+    expect([perpsSlippagePercent(MARKET, "buy", "0.5", curve), perpsSlippagePercent(MARKET, "sell", "0.5", curve)]).toEqual(["0.01", "0.01"]);
+    expect([perpsSlippagePercent(MARKET, "buy", "2", curve), perpsSlippagePercent(MARKET, "sell", "5", curve)]).toEqual(["0.1", "0.1"]);
     // One atom a lot past the middle is a millionth of it, rounded up to the fourth place.
-    expect(perpsSlippagePercent({ ...MARKET, bid: "99999.99", ask: "100000.01", tiers: [{ maxSize: "1", bid: "99999.99", ask: "100000.01" }] }, "buy", "1")).toBe("0.0001");
-    // A tier priced on the good side of the middle gives nothing up.
-    expect(perpsSlippagePercent({ ...MARKET, tiers: [{ maxSize: "1", bid: "100005", ask: "99995" }] }, "buy", "1")).toBe("0");
+    expect(perpsSlippagePercent(MARKET, "buy", "1", stepped(MARKET, [{ maxSize: "1", bid: "99999.99", ask: "100000.01" }]))).toBe("0.0001");
+    // A price on the good side of the middle gives nothing up.
+    expect(perpsSlippagePercent(MARKET, "buy", "1", stepped(MARKET, [{ maxSize: "1", bid: "100005", ask: "99995" }]))).toBe("0");
   });
 
-  it("states none where the maker quotes nothing for the size", () => {
-    expect([perpsSlippagePercent(MARKET, "buy", "2"), perpsSlippagePercent({ ...MARKET, bid: null, ask: null }, "buy", "0.5")]).toEqual([null, null]);
+  it("states none past the curve's largest size, or without a curve", () => {
+    expect([perpsSlippagePercent(MARKET, "buy", "6", curve), perpsSlippagePercent(MARKET, "buy", "0.5")]).toEqual([null, null]);
   });
 });
 

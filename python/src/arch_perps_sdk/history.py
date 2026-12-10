@@ -428,7 +428,9 @@ def trades(markets, fills, positions, leverage=None):
                 * (1 if outcome["before"]["side"] == "long" else -1)
             )
             after = before + signed
-            fee = pm.atoms_of_money(outcome["fee"], u)
+            fee = pm.atoms_of_money(outcome["fee"], u) + pm.atoms_of_money(
+                outcome.get("builder_fee", "0"), u
+            )
             margin = pm.atoms_of_money(fill["isolated_margin"], u)
             if before == 0:
                 current = start(

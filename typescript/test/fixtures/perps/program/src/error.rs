@@ -68,10 +68,6 @@ perps_errors! {
     (SettleAccountCount, 62, "settle_account_count"),
     (SettleEmpty, 63, "settle_empty"),
     (SettleAccountOrder, 64, "settle_account_order"),
-
-    (AgentInvalid, 70, "agent_invalid"),
-    (AgentExpiryInvalid, 71, "agent_expiry_invalid"),
-    (AgentRegistryFull, 72, "agent_registry_full"),
 }
 
 impl From<PerpsError> for ProgramError {

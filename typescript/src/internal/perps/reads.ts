@@ -1,9 +1,6 @@
 import { readMultipleAccounts } from "../chain/accounts.js";
-import { agentRegistryPda, accountAddress } from "./pda.js";
-import { decodePerpsAgentRegistry, MalformedPerpsAgentRegistryError, type PerpsAgentRegistryState, decodePerpsAccount, MalformedPerpsAccountError, type PerpsAccountState } from "./state.js";
-import type { PerpsAgents, PerpsAccount, PerpsAccountRequest, PerpsCandle, PerpsCandlesRequest, PerpsDayChange, PerpsDayChangeRequest, PerpsDayVolume, PerpsFill, PerpsFillAction, PerpsFillOutcome, PerpsFundingHistoryRequest, PerpsFundingPayment, PerpsFundingRate, PerpsMarket, PerpsMarketPrices, PerpsMarketTrade, PerpsPrices, PerpsMarketTradesRequest, PerpsOpenOrder, PerpsOrderRecord, PerpsOrderState, PerpsPosition, PerpsTradingAccount, PerpsTradingHistory, PerpsTradingPeriod } from "./core-types.js";
 import { decodeAplTokenAccount, MalformedAplAccountError } from "../chain/apl.js";
-import { associatedTokenAddress, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../chain/ata.js";
+import { associatedTokenAddress, TOKEN_PROGRAM_ID } from "../chain/ata.js";
 import { bytesEqual, bytesToHex, hexToBytes } from "../chain/bytes.js";
 import type { ChainContext } from "../chain/context.js";
 import { parseIdentity } from "../chain/identity.js";
@@ -20,6 +17,9 @@ import { CANDLE_INTERVALS, CANDLES_LIMIT_MAX, FUNDING_LIMIT_MAX, MARKET_TRADES_L
 import { invalid, malformed, notConfigured, perpsFailure } from "./errors.js";
 import type { PerpsKeys } from "./instructions.js";
 import { atomsOfPrice, lotsOfSize, lotsPerUnitOf, marginBehindAtoms, marketUnits, maxLeverageHundredths, moneyOfAtoms, priceOfAtoms, returnOnMarginHundredths, sizeOfLots, type MarketUnits } from "./math.js";
+import { accountAddress } from "./pda.js";
+import { decodePerpsAccount, MalformedPerpsAccountError, type PerpsAccountState } from "./state.js";
+import type { PerpsAccount, PerpsAccountRequest, PerpsCandle, PerpsCandlesRequest, PerpsDayChange, PerpsDayChangeRequest, PerpsDayVolume, PerpsFill, PerpsFillAction, PerpsFillOutcome, PerpsFundingHistoryRequest, PerpsFundingPayment, PerpsFundingRate, PerpsMarket, PerpsMarketPrices, PerpsMarketTrade, PerpsPrices, PerpsMarketTradesRequest, PerpsOpenOrder, PerpsOrderRecord, PerpsOrderState, PerpsPosition, PerpsTradingAccount, PerpsTradingHistory, PerpsTradingPeriod } from "./core-types.js";
 
 export interface PerpsDeps {
   readonly chain: ChainContext;
@@ -142,46 +142,6 @@ export function registeredAgent(account: PerpsAccountState | null): { readonly k
   return account === null || account.agent.every((byte) => byte === 0) ? null : { key: account.agent, expiresAt: account.agentExpiresAt };
 }
 
-export async function readAgentRegistry(chain: ChainContext, deployment: Deployment, owner: Uint8Array, options: ReadOptions): Promise<PerpsAgentRegistryState | null> {
-  const pda = agentRegistryPda(deployment.keys.programId, deployment.keys.exchange, owner);
-  let held: Awaited<ReturnType<typeof readMultipleAccounts>>[number];
-  try {
-    [held = null] = await readMultipleAccounts(chain.node, [pda.address], options);
-  } catch (error) {
-    throw validatorReadFailure("perps agent registry", error, options.signal);
-  }
-  if (held === null) return null;
-  if (bytesEqual(held.owner, SYSTEM_PROGRAM_ID) && !held.is_executable && held.data.length === 0) return null;
-  if (!bytesEqual(held.owner, deployment.keys.programId) || held.is_executable) throw broken("the agent registry is not a non-executable perps account");
-  let registry: PerpsAgentRegistryState;
-  try {
-    registry = decodePerpsAgentRegistry(held.data);
-  } catch (error) {
-    if (error instanceof MalformedPerpsAgentRegistryError) throw broken(error.message);
-    throw error;
-  }
-  if (!bytesEqual(registry.exchange, deployment.keys.exchange) || !bytesEqual(registry.owner, owner) || registry.bump !== pda.bump) throw broken("the agent registry names another owner, exchange or PDA bump");
-  return registry;
-}
-
-export async function readAgents(deps: PerpsDeps, request: PerpsAccountRequest, options: ReadOptions = {}): Promise<PerpsAgents> {
-  deploymentOf(deps.registry);
-  const owner = bytesToHex(ownerOf(request.address));
-  const wire = await apiOf(deps).agents(owner, options);
-  if (wire.account !== owner) throw malformed("/v1/agents", "account", "names another owner");
-  const source = (grant: { readonly expiresAt: bigint; readonly expired: boolean } | null) => grant === null ? null : { expiresAt: instantOf(grant.expiresAt * 1000n), expired: grant.expired };
-  return {
-    owner,
-    agents: wire.agents.map((agent) => ({ publicKey: agent.publicKey, legacy: source(agent.legacy), additional: source(agent.additional), authorized: agent.authorized })),
-    observation: wire.observation === null ? null : { fromHeight: wire.observation.before.toString(), throughHeight: wire.observation.after.toString(), observedAt: instantOf(wire.observation.atMs) },
-    checkedAt: instantOf(wire.checkedAtMs),
-    ready: wire.ready,
-    legacyObserved: wire.legacyObserved,
-    registry: wire.registry,
-    conflictHeight: wire.conflictHeight?.toString() ?? null,
-  };
-}
-
 export function accountOf(deployment: Deployment, state: OwnerState, nowMs: number): PerpsAccount {
   const now = BigInt(Math.floor(nowMs / 1000));
   const agent = registeredAgent(state.account);
@@ -206,7 +166,7 @@ export async function readMarkets(deps: PerpsDeps, deployment: Deployment, optio
   const markets = await apiOf(deps).markets(options);
   return markets.map((wire) => {
     const units = marketUnits(wire.lotsPerUnit, deployment.asset.decimals);
-    if (units === null) throw malformed("/v1/markets", "lots_per_unit", "is no divisor of a power of ten, so a lot is no exact decimal of a unit");
+    if (units === null) throw malformed("/v2/markets", "lots_per_unit", "is no divisor of a power of ten, so a lot is no exact decimal of a unit");
     return { wire, units };
   });
 }
@@ -229,14 +189,13 @@ export function perpsDayVolumeOf(deployment: Deployment, markets: readonly Marke
 // every read to its own timeout), and for half a second after it answers: half the engine's tick. From the answer and
 // not the start, since the request itself takes longer than that and the reads that wait for it ask once it is in.
 // An order is no chain transaction, so it does not empty this as the runner does: the account's marks, margins and
-// profit are the engine's own in `v1/account`, and the list gives it units, symbols and margin rates alone.
+// profit are the engine's own in `v2/account`, and the list gives it units, symbols and margin rates alone.
 export const MARKETS_SHARED_MS = 500;
 const MARKETS_SHARED: SharedWindow = { settledMs: MARKETS_SHARED_MS, inFlightMs: 2_000, fromAnswer: true };
 
 // A cross market order with no take-profit or stop-loss prices against the list a screen read a moment ago rather than
-// asking again before it is sent: the press is then one exchange with the engine. What it takes from the list is the
-// units and which standing tier covers the size: an order past the tiers is refused `no_quote` before any fill, and
-// asks for a quote. The limit it signs is the caller's reference, never the list's. The units hold until a split's
+// asking again before it is sent. The list supplies the lot scale and whether an older venue needs an RFQ for the size.
+// The signed price limit comes from the caller's reference. The units hold until a split's
 // reopening, which the engine declares from its configuration before the market closes, so a market whose held entry
 // states a split is read anew. The mark is not taken from it: an isolated order's margin and an exit's side are.
 // Longer than the desk's two-second poll and the read itself, so a press while a screen polls finds one.
@@ -294,7 +253,6 @@ export function marketOf(deployment: Deployment, state: MarketState, nowMs: numb
   const { wire, units } = state;
   const price = (atoms: bigint): string => priceOfAtoms(atoms, units);
   const size = (lots: bigint): string => sizeOfLots(lots, units);
-  const [top] = wire.levels;
   return {
     id: wire.market,
     symbol: wire.symbol,
@@ -303,9 +261,8 @@ export function marketOf(deployment: Deployment, state: MarketState, nowMs: numb
     indexPrice: price(wire.indexPrice),
     markPrice: price(wire.markPrice),
     markAt: instantOf(BigInt(wire.markAtMs)),
-    bid: top === undefined ? null : price(top.bid),
-    ask: top === undefined ? null : price(top.ask),
-    tiers: wire.levels.map((level) => ({ maxSize: size(level.maxLots), bid: price(level.bid), ask: price(level.ask) })),
+    bid: wire.bid === null ? null : price(wire.bid),
+    ask: wire.ask === null ? null : price(wire.ask),
     fundingRatePercentPerHour: percentOfPpm(wire.fundingRatePpmPerHour),
     fundingRatePercentPer8Hours: percentOfPpm(wire.fundingRatePpmPerHour * 8n),
     fundingRatePercentPerYear: percentOfPpm(wire.fundingRatePpmPerHour * HOURS_PER_YEAR),
@@ -547,8 +504,8 @@ export async function readMarketTrades(deps: PerpsDeps, request: PerpsMarketTrad
   const tape = await api.trades(market, limit, options);
   // The lot the engine states with the prints, under the lock a split changes it under: never the list's, read apart.
   const units = marketUnits(tape.lotsPerUnit, deployment.asset.decimals);
-  if (units === null) throw malformed("/v1/trades", "lots_per_unit", "is no divisor of a power of ten, so a lot is no exact decimal of a unit");
-  if (tape.prints.some((print) => print.market !== market)) throw malformed("/v1/trades", "trades[].market", "is not the market asked for");
+  if (units === null) throw malformed("/v2/trades", "lots_per_unit", "is no divisor of a power of ten, so a lot is no exact decimal of a unit");
+  if (tape.prints.some((print) => print.market !== market)) throw malformed("/v2/trades", "trades[].market", "is not the market asked for");
   const readAt = Math.floor(deps.chain.clock());
   return tape.prints.map((print) => ({
     id: print.id.toString(),
@@ -569,7 +526,7 @@ function marketOfRow(markets: readonly MarketState[], route: string, index: numb
 }
 
 function positionOf(markets: readonly MarketState[], leverage: WireAccount["leverage"], position: WireAccount["positions"][number]): PerpsPosition {
-  const { wire, units } = marketOfRow(markets, "/v1/account", position.market);
+  const { wire, units } = marketOfRow(markets, "/v2/account", position.market);
   const lots = position.size < 0n ? -position.size : position.size;
   const notional = lots * position.markPrice;
   const set = leverage.find((entry) => entry.market === position.market)?.hundredths ?? null;
@@ -607,7 +564,7 @@ function positionOf(markets: readonly MarketState[], leverage: WireAccount["leve
 }
 
 function openOrderOf(markets: readonly MarketState[], order: WireRestingOrder): PerpsOpenOrder {
-  const { wire, units } = marketOfRow(markets, "/v1/account", order.market);
+  const { wire, units } = marketOfRow(markets, "/v2/account", order.market);
   return {
     id: order.id.toString(),
     market: wire.market,
@@ -710,6 +667,7 @@ function fillOutcomeOf(outcome: NonNullable<WireFill["outcome"]>, lots: bigint, 
     before: held === 0n ? null : { side: outcome.positionBefore < 0n ? "short" : "long", size: sizeOfLots(held, units), entryPrice: priceOfAtoms(outcome.entryPrice ?? 0n, units) },
     closedPnl: moneyOfAtoms(outcome.closedPnl, units),
     fee: moneyOfAtoms(outcome.fee, units),
+    ...(outcome.builder === null ? {} : { builderFee: moneyOfAtoms(outcome.builderFee, units), builder: outcome.builder }),
     funding: moneyOfAtoms(outcome.funding, units),
     openedFillId: outcome.openedFillId === null ? null : outcome.openedFillId.toString(),
   };

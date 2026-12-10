@@ -9,12 +9,11 @@ import { TransactionError } from "../chain/transaction-error.js";
 import { parseAmount } from "../domain/amount.js";
 import type { Asset } from "../domain/asset.js";
 import { formatScaled } from "../domain/decimal.js";
-import { parseTimestamp } from "../domain/timestamp.js";
 import type { ReadOptions } from "../transport/http.js";
 import { AGENT_RENEW_WITHIN_SECONDS, AGENT_TTL_SECONDS } from "./constants.js";
-import type { PerpsAccountRequest, PerpsAmountRequest, PerpsEnableTradingRequest, PerpsExecuteOptions, PerpsFundResult, PerpsRegisterAgentRequest, PerpsResult, PerpsWalletFundPreview, PerpsWalletFundRequest, PerpsWalletFundSources, PerpsWalletWithdrawOptions, PerpsWalletWithdrawPhase, PerpsWalletWithdrawRequest, PerpsWalletWithdrawResult } from "./core-types.js";
+import type { PerpsAccountRequest, PerpsAmountRequest, PerpsEnableTradingRequest, PerpsExecuteOptions, PerpsFundResult, PerpsResult, PerpsWalletFundPreview, PerpsWalletFundRequest, PerpsWalletFundSources, PerpsWalletWithdrawOptions, PerpsWalletWithdrawPhase, PerpsWalletWithdrawRequest, PerpsWalletWithdrawResult } from "./core-types.js";
 import { invalid, refusal } from "./errors.js";
-import { cancelWithdrawInstruction, createAccountInstruction, depositInstruction, executeWithdrawInstruction, registerAgentInstruction, requestWithdrawInstruction, revokeAgentInstruction, setAgentInstruction, withdrawInstruction } from "./instructions.js";
+import { cancelWithdrawInstruction, createAccountInstruction, depositInstruction, executeWithdrawInstruction, requestWithdrawInstruction, setAgentInstruction, withdrawInstruction } from "./instructions.js";
 import { agentPublicKeyOf } from "./message.js";
 import { openFundPayload, PERPS_PAYLOAD_FORMAT, sealFundPayload } from "./payload.js";
 import { apiOf, deploymentOf, ownerOf, readOwnerState, registeredAgent, type Deployment, type PerpsDeps } from "./reads.js";
@@ -67,25 +66,6 @@ export async function executeRequestExit(deps: PerpsDeps, request: PerpsAmountRe
   const owner = ownerOf(request.address);
   const amount = amountOf(request.amount, deployment.asset);
   return runFor(deps, deployment, owner, "request-exit", [requestWithdrawInstruction(deployment.keys, { owner, amount })], wallet, options);
-}
-
-export async function executeRegisterAgent(deps: PerpsDeps, request: PerpsRegisterAgentRequest, wallet: TransactionSigner, options: PerpsExecuteOptions = {}): Promise<PerpsResult> {
-  const deployment = deploymentOf(deps.registry);
-  const owner = ownerOf(request.address);
-  const agent = agentPublicKeyOf("agentPublicKey", request.agentPublicKey);
-  const now = nowSeconds(deps);
-  const expiryMs = request.expiresAt === undefined ? null : typeof request.expiresAt === "string" ? parseTimestamp(request.expiresAt) : null;
-  if (request.expiresAt !== undefined && (expiryMs === null || expiryMs % 1000 !== 0 || /\.\d*[1-9]\d*/.test(request.expiresAt))) throw invalid("expiresAt", "must be RFC 3339 at whole-second precision");
-  const expiresAt = expiryMs === null ? now + BigInt(AGENT_TTL_SECONDS) : BigInt(expiryMs / 1000);
-  if (expiresAt <= now || expiresAt - now > BigInt(AGENT_TTL_SECONDS)) throw invalid("expiresAt", "must be in the future and at most thirty days away");
-  return runFor(deps, deployment, owner, "register-agent", [registerAgentInstruction(deployment.keys, { owner, agent, expiresAt })], wallet, options);
-}
-
-export async function executeRevokeAgent(deps: PerpsDeps, request: PerpsEnableTradingRequest, wallet: TransactionSigner, options: PerpsExecuteOptions = {}): Promise<PerpsResult> {
-  const deployment = deploymentOf(deps.registry);
-  const owner = ownerOf(request.address);
-  const agent = agentPublicKeyOf("agentPublicKey", request.agentPublicKey);
-  return runFor(deps, deployment, owner, "revoke-agent", [revokeAgentInstruction(deployment.keys, { owner, agent })], wallet, options);
 }
 
 export async function executeCancelExit(deps: PerpsDeps, request: PerpsAccountRequest, wallet: TransactionSigner, options: PerpsExecuteOptions = {}): Promise<PerpsResult> {

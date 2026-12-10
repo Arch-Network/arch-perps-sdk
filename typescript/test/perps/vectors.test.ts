@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { bytesToHex, hexToBytes } from "../../src/internal/chain/bytes.js";
 import { isReadError } from "../../src/index.js";
-import { AUTH_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "../../src/internal/perps/constants.js";
-import { agentSigner, encodeAdjustMargin, encodeAuth, encodeCancel, encodeOrder, encodeOrderWithExits, encodeRfqRequest, encodeSetLeverage, messageDigest, signAdjustMargin, signAuth, signCancel, signOrder, signOrderWithExits, signRfqRequest, signSetLeverage, type Signed, type WireAdjustMargin, type WireAuth, type WireCancel, type WireOrder, type WireOrderWithExits, type WireRfqRequest, type WireSetLeverage } from "../../src/internal/perps/message.js";
+import { API_KEY_APPROVE_TAG, API_KEY_REVOKE_TAG, AUTH_TAG, BUILDER_FEE_APPROVE_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "../../src/internal/perps/constants.js";
+import { agentSigner, approveApiKeyChallenge, approveBuilderFeeChallenge, encodeAdjustMargin, encodeApproveApiKey, encodeApproveBuilderFee, type WireApproveBuilderFee, encodeRevokeApiKey, revokeApiKeyChallenge, type WireApproveApiKey, type WireRevokeApiKey, encodeAuth, encodeCancel, encodeOrder, encodeOrderWithExits, encodeRfqRequest, encodeSetLeverage, messageDigest, signAdjustMargin, signAuth, signCancel, signOrder, signOrderWithExits, signRfqRequest, signSetLeverage, type Signed, type WireAdjustMargin, type WireAuth, type WireCancel, type WireOrder, type WireOrderWithExits, type WireRfqRequest, type WireSetLeverage } from "../../src/internal/perps/message.js";
 
 // The engine's own test vectors for clients in other languages (`perps/crates/core/tests/vectors.json`, written by
 // `perps/crates/core/tests/vectors.rs`): each message's Borsh bytes and its signed JSON form under one key and exchange.
@@ -18,11 +18,20 @@ interface Vector {
   readonly signed: Record<string, unknown> & { readonly signer: string; readonly signature: string };
 }
 
+interface OwnerVector {
+  readonly name: string;
+  readonly tag: string;
+  readonly borsh: string;
+  readonly challenge: string;
+  readonly body: Record<string, unknown>;
+}
+
 const VECTORS = JSON.parse(readFileSync(new URL("../fixtures/perps/crates/core/tests/vectors.json", import.meta.url), "utf8")) as {
   readonly exchange: string;
   readonly secret_key: string;
   readonly public_key: string;
   readonly messages: readonly Vector[];
+  readonly owner_messages: readonly OwnerVector[];
 };
 
 const EXCHANGE = hexToBytes(VECTORS.exchange);
@@ -60,7 +69,7 @@ describe("the engine's signed-message vectors", () => {
   it("holds the seven message types an account signs, an order and an order with exits in both versions", () => {
     expect(SIGNER.publicKey).toBe(VECTORS.public_key);
     expect([...new Set(VECTORS.messages.map((vector) => vector.tag))].sort()).toEqual([AUTH_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG].sort());
-    expect(VECTORS.messages.map((vector) => vector.name)).toEqual(["market buy", "rfq sell", "limit buy", "reduce-only stop", "isolated rfq buy", "isolated rfq buy with slippage margin", "rfq request", "cancel", "auth", "add margin", "remove margin", "set leverage", "limit buy with exits", "isolated limit buy with exits and slippage margin"]);
+    expect(VECTORS.messages.map((vector) => vector.name)).toEqual(["market buy", "rfq sell", "limit buy", "reduce-only stop", "isolated rfq buy", "isolated rfq buy with slippage margin", "rfq request", "cancel", "auth", "add margin", "remove margin", "set leverage", "limit buy with exits", "isolated limit buy with exits and slippage margin", "market buy with a builder", "isolated rfq buy with slippage margin and a builder", "limit buy with exits and a builder"]);
   });
 
   it("carries an order's isolated margin after its nonce, a margin adjustment's amount as a signed i64 and a leverage as a u32 of hundredths", () => {
@@ -71,9 +80,12 @@ describe("the engine's signed-message vectors", () => {
     };
     expect([named("market buy").signed["isolated_margin"], named("market buy").borsh.slice(-16)]).toEqual([0, "0000000000000000"]);
     expect([named("isolated rfq buy").signed["isolated_margin"], named("isolated rfq buy").borsh.slice(-16)]).toEqual([123_456_789, "15cd5b0700000000"]);
-    // A v2 order carries its slippage margin after the isolated margin, and a v1 order neither the field nor its bytes.
+    // A v2 order carries its slippage margin after the isolated margin, then its builder as a Borsh `Option`, and a v1
+    // order neither field nor their bytes.
     const v2 = named("isolated rfq buy with slippage margin");
-    expect([v2.tag, v2.signed["slippage_margin"], v2.borsh.slice(-32), v2.borsh.length - named("isolated rfq buy").borsh.length]).toEqual([ORDER_V2_TAG, 1_234_567, "15cd5b070000000087d6120000000000", 16]);
+    expect([v2.tag, v2.signed["slippage_margin"], v2.borsh.slice(-34), v2.borsh.length - named("isolated rfq buy").borsh.length]).toEqual([ORDER_V2_TAG, 1_234_567, "15cd5b070000000087d612000000000000", 18]);
+    const coded = named("market buy with a builder");
+    expect([coded.tag, coded.signed["builder"], coded.borsh.slice(-90)]).toEqual([ORDER_V2_TAG, { builder: "44".repeat(32), fee_ppm: 500 }, `${"0".repeat(16)}01${"44".repeat(32)}f4010000`]);
     expect([named("isolated rfq buy").tag, "slippage_margin" in named("isolated rfq buy").signed]).toEqual([ORDER_TAG, false]);
     expect([named("add margin").signed["delta"], named("remove margin").signed["delta"]]).toEqual([25_000_000, -25_000_000]);
     expect(named("remove margin").borsh.slice(68, 84)).toBe("c08782feffffffff");
@@ -86,6 +98,25 @@ describe("the engine's signed-message vectors", () => {
     expect(bytesToHex(borsh)).toBe(vector.borsh);
     expect(signed).toEqual(vector.signed);
     expect(schnorr.verify(hexToBytes(vector.signed.signature), messageDigest(vector.tag, EXCHANGE, borsh), hexToBytes(vector.signed.signer))).toBe(true);
+  });
+
+  it("holds the messages an owner's wallet signs: an API key's approval and its revocation, and a builder's fee approval", () => {
+    expect(VECTORS.owner_messages.map((vector) => [vector.name, vector.tag])).toEqual([
+      ["approve api key", API_KEY_APPROVE_TAG],
+      ["revoke api key", API_KEY_REVOKE_TAG],
+      ["approve builder fee", BUILDER_FEE_APPROVE_TAG],
+      ["withdraw builder fee approval", BUILDER_FEE_APPROVE_TAG],
+    ]);
+  });
+
+  it.each(VECTORS.owner_messages.map((vector) => [vector.name, vector] as const))("%s: the Borsh bytes and the challenge the wallet signs", (_name, vector) => {
+    const [borsh, challenge] =
+      vector.tag === API_KEY_APPROVE_TAG
+        ? [encodeApproveApiKey(vector.body as unknown as WireApproveApiKey), approveApiKeyChallenge(EXCHANGE, vector.body as unknown as WireApproveApiKey)]
+        : vector.tag === BUILDER_FEE_APPROVE_TAG
+          ? [encodeApproveBuilderFee(vector.body as unknown as WireApproveBuilderFee), approveBuilderFeeChallenge(EXCHANGE, vector.body as unknown as WireApproveBuilderFee)]
+          : [encodeRevokeApiKey(vector.body as unknown as WireRevokeApiKey), revokeApiKeyChallenge(EXCHANGE, vector.body as unknown as WireRevokeApiKey)];
+    expect([bytesToHex(borsh), challenge]).toEqual([vector.borsh, vector.challenge]);
   });
 
   it("binds a signature to its exchange and its message type", () => {

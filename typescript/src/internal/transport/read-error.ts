@@ -27,8 +27,11 @@ export interface ReadErrorDetail {
   readonly serverCode?: string;
   /** The cause a server names beneath `serverCode`, verbatim, where it names one (btc-wrapper's `diagnostic.code`, the perps engine's `cause`). */
   readonly serverDiagnostic?: string;
-  /** Set on a signed request's failure at its nonce, before anything was signed or sent; a refusal there is the ring's, not the signed route's. */
-  readonly step?: "nonce";
+  /**
+   * Set on a failure before anything was sent: `nonce` at a signed request's nonce, before anything was signed, where a
+   * refusal is the ring's, not the signed route's; `markets` at the market list a perps press reads before its exchange.
+   */
+  readonly step?: "nonce" | "markets";
 }
 
 /** The normalized failure of an SDK read. The web switches on `kind` and reads `detail`; it never inspects the class (ARCHITECTURE.md 8.5). */

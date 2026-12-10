@@ -6,7 +6,7 @@ import { encodeI64LE, encodeU16LE, encodeU32LE, encodeU64LE } from "../chain/bor
 import { asciiBytes, bytesToHex, hexToBytes } from "../chain/bytes.js";
 import { InvalidArgumentError } from "../domain/errors.js";
 import { randomBytes } from "../platform/host.js";
-import { AUTH_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_KIND_LIMIT, ORDER_KIND_MARKET, ORDER_KIND_RFQ, ORDER_KIND_TRIGGER, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "./constants.js";
+import { API_KEY_APPROVE_TAG, API_KEY_REVOKE_TAG, AUTH_TAG, BUILDER_FEE_APPROVE_TAG, CANCEL_TAG, LEVERAGE_TAG, MARGIN_TAG, ORDER_KIND_LIMIT, ORDER_KIND_MARKET, ORDER_KIND_RFQ, ORDER_KIND_TRIGGER, ORDER_TAG, ORDER_V2_TAG, ORDER_WITH_EXITS_TAG, ORDER_WITH_EXITS_V2_TAG, RFQ_TAG } from "./constants.js";
 import { invalid, perpsFailure } from "./errors.js";
 import type { PerpsAgent, PerpsAgentKey, PerpsSide } from "./core-types.js";
 
@@ -37,9 +37,18 @@ export interface WireOrder {
   readonly isolated_margin: number;
   /**
    * Of `isolated_margin`, the atoms counted for a fill as far as `limit_price` giving up against the mark; a fill at a
-   * better price has the engine keep back what it saved, up to these. Absent or zero signs the order as v1.
+   * better price has the engine keep back what it saved, up to these. Absent or zero, with no `builder`, signs the order
+   * as v1.
    */
   readonly slippage_margin?: number;
+  /** The builder each fill pays `fee_ppm` of its value; the owner must have approved it for that much. Taken on the v2 order routes alone. */
+  readonly builder?: WireBuilderFee;
+}
+
+/** `BuilderFee` (`message.rs`): the builder's account key, 64 hex characters, and its fee in ppm of a fill's value. */
+export interface WireBuilderFee {
+  readonly builder: string;
+  readonly fee_ppm: number;
 }
 
 /** A limit order or a stop with the take-profit and the stop-loss that close what it opens, signed as one. */
@@ -86,7 +95,41 @@ export interface WireAuth {
   readonly expires_at_ms: number;
 }
 
+/** The owner lets `agent` sign for `account` until `valid_until_ms`, or moves the end of a key it approved (`message.rs:308-324`). */
+export interface WireApproveApiKey {
+  readonly account: string;
+  readonly agent: string;
+  /** `API_KEY_NEVER_LAPSES` (0) for a key that lapses only when it is revoked. */
+  readonly valid_until_ms: number;
+  /** When this approval can no longer be submitted. */
+  readonly expires_at_ms: number;
+  /** Above every nonce the account has approved or revoked a key with. */
+  readonly nonce: number;
+}
+
+/** The owner withdraws a key it approved (`message.rs:326-337`). */
+export interface WireRevokeApiKey {
+  readonly account: string;
+  readonly agent: string;
+  readonly expires_at_ms: number;
+  readonly nonce: number;
+}
+
+/** The owner lets `builder` charge up to `max_fee_ppm` on the account's orders that name it; zero withdraws the approval (`message.rs`, `ApproveBuilderFee`). */
+export interface WireApproveBuilderFee {
+  readonly account: string;
+  readonly builder: string;
+  readonly max_fee_ppm: number;
+  /** When this approval can no longer be submitted. */
+  readonly expires_at_ms: number;
+  /** One more than the account's last builder approval's. */
+  readonly nonce: number;
+}
+
 export type Signed<T> = T & { readonly signer: string; readonly signature: string };
+
+/** A message the owner's wallet signed (`OwnerSigned`, `message.rs:339-350`): its fields beside the BIP-322 signature's 64 bytes as hex, with no signer, which is the account. */
+export type OwnerSigned<T> = T & { readonly signature: string };
 
 function u64(value: number): Uint8Array {
   if (!Number.isSafeInteger(value) || value < 0) throw new InvalidArgumentError(`u64 out of the range a JSON number carries: ${String(value)}`);
@@ -116,14 +159,19 @@ function encodeOrderKind(kind: WireOrderKind): Uint8Array {
   }
 }
 
-/** Whether an order states a slippage margin, and so is signed as v2 (`message.rs`, `impl Signable for Order`). */
+/** Whether an order states a slippage margin or a builder, and so is signed as v2 (`message.rs`, `impl Signable for Order`). */
 function isV2(order: WireOrder): boolean {
-  return order.slippage_margin !== undefined && order.slippage_margin !== 0;
+  return (order.slippage_margin !== undefined && order.slippage_margin !== 0) || order.builder !== undefined;
+}
+
+/** Borsh `Option<BuilderFee>`: a byte for `None` or `Some`, then the builder's key and its fee as a u32. */
+function encodeBuilder(builder: WireBuilderFee | undefined): Uint8Array {
+  return builder === undefined ? Uint8Array.of(0) : concatBytes(Uint8Array.of(1), key(builder.builder), encodeU32LE(builder.fee_ppm));
 }
 
 /**
  * Borsh `Order` (`message.rs`, `pub struct Order`): fields in declaration order, `Side` one byte with `Buy` 0. A v1
- * order's bytes end before `slippage_margin`, the last field.
+ * order's bytes end before `slippage_margin` and `builder`, the last two fields.
  */
 export function encodeOrder(order: WireOrder): Uint8Array {
   return concatBytes(
@@ -137,7 +185,7 @@ export function encodeOrder(order: WireOrder): Uint8Array {
     u64(order.expires_at_ms),
     u64(order.nonce),
     u64(order.isolated_margin),
-    isV2(order) ? u64(order.slippage_margin ?? 0) : new Uint8Array(0),
+    isV2(order) ? concatBytes(u64(order.slippage_margin ?? 0), encodeBuilder(order.builder)) : new Uint8Array(0),
   );
 }
 
@@ -171,6 +219,38 @@ export function encodeSetLeverage(set: WireSetLeverage): Uint8Array {
 /** Borsh `Auth` (`message.rs:236-240`). */
 export function encodeAuth(auth: WireAuth): Uint8Array {
   return concatBytes(key(auth.account), u64(auth.expires_at_ms));
+}
+
+/** Borsh `ApproveApiKey` (`message.rs:311-320`). */
+export function encodeApproveApiKey(approve: WireApproveApiKey): Uint8Array {
+  return concatBytes(key(approve.account), key(approve.agent), u64(approve.valid_until_ms), u64(approve.expires_at_ms), u64(approve.nonce));
+}
+
+/** Borsh `RevokeApiKey` (`message.rs:327-333`). */
+export function encodeRevokeApiKey(revoke: WireRevokeApiKey): Uint8Array {
+  return concatBytes(key(revoke.account), key(revoke.agent), u64(revoke.expires_at_ms), u64(revoke.nonce));
+}
+
+/** Borsh `ApproveBuilderFee` (`message.rs`): `max_fee_ppm` a u32. */
+export function encodeApproveBuilderFee(approve: WireApproveBuilderFee): Uint8Array {
+  return concatBytes(key(approve.account), key(approve.builder), encodeU32LE(approve.max_fee_ppm), u64(approve.expires_at_ms), u64(approve.nonce));
+}
+
+/**
+ * What the owner's wallet signs for an approval or a revocation (`challenge`, `message.rs:352-355`): the message's digest
+ * as 64 lowercase hex characters, the shape of an Arch transaction's hash, which every wallet that signs Arch
+ * transactions signs with BIP-322. The engine verifies the proof against the account's P2TR address.
+ */
+export function approveApiKeyChallenge(exchange: Uint8Array, approve: WireApproveApiKey): string {
+  return bytesToHex(messageDigest(API_KEY_APPROVE_TAG, exchange, encodeApproveApiKey(approve)));
+}
+
+export function approveBuilderFeeChallenge(exchange: Uint8Array, approve: WireApproveBuilderFee): string {
+  return bytesToHex(messageDigest(BUILDER_FEE_APPROVE_TAG, exchange, encodeApproveBuilderFee(approve)));
+}
+
+export function revokeApiKeyChallenge(exchange: Uint8Array, revoke: WireRevokeApiKey): string {
+  return bytesToHex(messageDigest(API_KEY_REVOKE_TAG, exchange, encodeRevokeApiKey(revoke)));
 }
 
 export function messageDigest(tag: string, exchange: Uint8Array, body: Uint8Array): Uint8Array {

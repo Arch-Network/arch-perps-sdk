@@ -47,16 +47,14 @@ const agent = sdk.perps.createAgent();
 For an existing funded perps account, add this key without replacing its browser agent:
 
 ```ts
-await sdk.perps.registerAgent({ address: ownerAddress, agentPublicKey: agent.publicKey }, ownerWalletSigner);
-const grants = await sdk.perps.agents({ address: ownerAddress });
-if (!grants.ready || !grants.agents.some(g => g.publicKey === agent.publicKey && g.authorized)) {
-  throw new Error("Engine has not adopted the grant yet; retry the agents read.");
-}
+await sdk.perps.approveApiKey({ address: ownerAddress, agentPublicKey: agent.publicKey }, ownerWalletSigner);
+const keys = await sdk.perps.apiKeys({ address: ownerAddress });
+console.log(keys.keys);
 ```
 
 For a new account, fund it first using the funding section below. The owner signs authorization
 and money transfers; the agent signs trades and cannot withdraw. Always pass the owner's address.
-Agent listing requires an engine deployment with `GET /v1/agents` support.
+API-key changes use owner-signed messages and are stored by the engine. They do not create chain transactions.
 
 ## Read, place, and cancel
 
@@ -102,7 +100,7 @@ Processes sharing an account must coordinate its trading nonces.
 
 Funding from the owner's wallet creates a missing perps account and sets or replaces its legacy
 trading key. For a new account, generate and save `agent` as above, then fund it before trading.
-For an additional key on a funded account, use `registerAgent` instead of funding again.
+For an additional key on a funded account, use `approveApiKey` instead of funding again.
 
 ```ts
 const preview = await sdk.perps.previewFund({
@@ -120,10 +118,42 @@ await sdk.perps.withdraw({ address: ownerAddress, amount: "1" }, ownerWalletSign
 To revoke the agent's trading authority (existing orders and positions remain):
 
 ```ts
-await sdk.perps.revokeAgent({ address: ownerAddress, agentPublicKey: agent.publicKey }, ownerWalletSigner);
+await sdk.perps.revokeApiKey({ address: ownerAddress, agentPublicKey: agent.publicKey }, ownerWalletSigner);
 ```
 
 Funding requires collateral tokens and transaction fees in the owner's wallet.
-Confirm engine adoption of authorization changes through `agents`.
+Read `apiKeys` to inspect approved keys and their expiry.
 
 For development, run `npm run verify`. The public SDK is maintained manually alongside the private SDK.
+
+## V2 API
+
+All engine HTTP calls use `/v2/*`. Configure a price stream at `/v2/ws` with your WebSocket
+factory. Markets expose summary `bid`/`ask` prices; RFQs return a priced quote directly. For a
+size-specific indicative price, read `sdk.perps.makerQuotes(market.id)`, or subscribe with
+`streamMakerQuotes`, then use `perpsMakerOrderPrices(market, snapshot)` with sizing helpers such
+as `perpsQuotedPrice`. Without a current quote source, those sizing helpers report no price.
+
+Builder fees are optional. Set `perps.builder: { address: builderAddress, feePpm: 100 }` when
+constructing the SDK to include the builder in every signed order. Before trading, the account
+owner must authorize that fee with `approveBuilderFee({ address: ownerAddress, builder:
+builderAddress, maxFeePpm: 100 }, ownerWalletSigner)`. `maxFeePpm: 0` revokes the approval.
+`builders` lists approvals; `builderEarnings` reads fees received by a builder account. Builder
+fees are additional to the exchange's trading fee.
+
+Migrating from the initial public SDK:
+
+- Replace `agents`, `registerAgent`, and `revokeAgent` with `apiKeys`, `approveApiKey`, and
+  `revokeApiKey`. These use the current engine registry and return its key view, without a txid.
+- Key approvals default to thirty days from the engine's clock. `validUntil: null` approves a
+  key until revoked; `lifetimeMs` selects a duration. Supply only one of `validUntil` and
+  `lifetimeMs`.
+- The browser's legacy chain agent is still set by `enableTrading` or funding. The API-key list
+  reports that slot separately as `browser`. `portfolio.agentAuthorized` reports this legacy slot.
+- Market `tiers` and `perpsTiersUpTo` were removed. Use `makerQuotes` and an order-price source
+  for size-dependent prices. Notional sizing results no longer contain the old `bound` field.
+- RFQ polling and automatic re-quoting were removed. V2 market orders are priced by the engine
+  at submission, within the signed limit; a refusal is returned directly.
+
+Use the engine base URL for the public SDK. Arch Prime's frontend proxy currently forwards only
+some v2 routes and cannot serve this complete API surface.

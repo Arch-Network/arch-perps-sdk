@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math as standard_math
 import struct
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import aclosing
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,6 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from . import math as pm
 from .chain import (
     Chain,
+    invoke,
     SYSTEM,
     TOKEN,
     ata,
@@ -26,11 +29,29 @@ from .chain import (
     pda,
     wire_transaction,
 )
-from .crypto import Agent, create_agent, integer
+from .crypto import (
+    Agent,
+    create_agent,
+    integer,
+    encode_message,
+    message_digest,
+    extract_signature,
+)
 from .defaults import MAINNET, TESTNET
-from .errors import ReadError, TransactionError, invalid, malformed, refusal
+from .errors import (
+    ReadError,
+    TransactionError,
+    invalid,
+    malformed,
+    refusal,
+    transaction_failure,
+)
 from .models import (
     agent_authorized,
+    api_keys as api_keys_model,
+    builders as builders_model,
+    builder_earnings as builder_earnings_model,
+    view_integer,
     choice,
     flag,
     market as market_model,
@@ -64,6 +85,7 @@ class PerpsSdk:
         websocket_connect=connect,
         confirmation_timeout: float = 600,
         verbose_program_errors: bool = False,
+        builder: Mapping | None = None,
     ):
         if network_id not in ("mainnet", "testnet"):
             raise invalid("network_id", "must be mainnet or testnet")
@@ -101,6 +123,7 @@ class PerpsSdk:
             program_id=self._program.hex(),
             verbose_program_errors=verbose_program_errors,
         )
+        self._builder = self._builder_fee(builder)
         self._sequence = 0
         self._last_nonce = 0
         self._market_rows: dict[int, tuple[dict, dict]] = {}
@@ -160,7 +183,7 @@ class PerpsSdk:
         )
 
     async def _load_markets(self):
-        values = rows(await self._request("/v1/markets"), 65535)
+        values = rows(await self._request("/v2/markets"), 65535)
         found = {}
         for wire in values:
             public = market_model(wire, self._asset, int(self.clock()))
@@ -225,7 +248,7 @@ class PerpsSdk:
             except ValueError:
                 raise invalid("before", "must be an ISO timestamp") from None
         markets, values = await asyncio.gather(
-            self._markets(), self._request("/v1/candles?" + urlencode(params))
+            self._markets(), self._request("/v2/candles?" + urlencode(params))
         )
         _, m = self._market(markets, market)
         u = pm.units_of_market(m)
@@ -282,7 +305,7 @@ class PerpsSdk:
                 "percent_per8_hours": pm.scaled(n(v, "r", True) * 8, 4),
                 "percent_per_year": pm.scaled(n(v, "r", True) * 8760, 4),
             }
-            for v in rows(await self._request("/v1/funding?" + urlencode(params)), 8640)
+            for v in rows(await self._request("/v2/funding?" + urlencode(params)), 8640)
         ]
 
     async def market_trades(
@@ -292,7 +315,7 @@ class PerpsSdk:
         params = {"market": market}
         if limit is not None:
             params["limit"] = integer(limit, "limit", minimum=1, maximum=200)
-        tape = row(await self._request("/v1/trades?" + urlencode(params)))
+        tape = row(await self._request("/v2/trades?" + urlencode(params)))
         u = pm.market_units(n(tape, "lots_per_unit"), self._asset["decimals"])
         if u is None:
             raise malformed("lots_per_unit")
@@ -326,6 +349,7 @@ class PerpsSdk:
         data = value["data"]
         if (
             value["owner"] != self._program
+            or value["is_executable"]
             or len(data) != 176
             or data[:8] != b"PXACCNT1"
             or data[8:40] != self._exchange
@@ -398,135 +422,11 @@ class PerpsSdk:
     async def account(self, address: str) -> dict:
         return self._account_model(await self._owner_state(address))
 
-    async def agents(self, address: str) -> dict:
-        owner = self._owner(address)
-        raw = row(await self._request("/v1/agents?" + urlencode({"account": owner})))
-        if raw.get("account") != owner:
-            raise malformed("account", "does not match the requested owner")
-
-        def text_integer(value, field, signed=False):
-            import re
-
-            pattern = r"(?:0|-?[1-9]\d*)" if signed else r"(?:0|[1-9]\d*)"
-            if (
-                not isinstance(value, str)
-                or len(value) > 20
-                or not re.fullmatch(pattern, value)
-            ):
-                raise malformed(field)
-            parsed = int(value)
-            if (
-                not -(2**63 if signed else 0)
-                <= parsed
-                <= (2**63 - 1 if signed else 2**64 - 1)
-            ):
-                raise malformed(field)
-            return parsed
-
-        checked = text_integer(raw.get("checked_at_ms"), "checked_at_ms")
-        ready, legacy_seen = flag(raw, "ready"), flag(raw, "legacy_observed")
-        registry = choice(
-            raw.get("registry"), ("unobserved", "absent", "present"), "registry"
-        )
-        conflict = (
-            None
-            if raw.get("conflict_height") is None
-            else text_integer(raw["conflict_height"], "conflict_height")
-        )
-        observation = raw.get("observation")
-        if observation is not None:
-            observation = row(observation)
-            before = text_integer(observation.get("before"), "before")
-            after = text_integer(observation.get("after"), "after")
-            at = text_integer(observation.get("at_ms"), "at_ms")
-            if before > after or at > checked:
-                raise malformed("observation")
-            observation = {
-                "from_height": str(before),
-                "through_height": str(after),
-                "observed_at": timestamp(at),
-            }
-        if (
-            (observation is None) != (registry == "unobserved")
-            or ready
-            and (
-                observation is None
-                or not legacy_seen
-                or registry == "unobserved"
-                or conflict is not None
-            )
-        ):
-            raise malformed("ready", "contradicts the adoption state")
-        grants = []
-        seen = set()
-        legacy_count = additional_count = 0
-        for value in rows(raw.get("agents"), 9, "agents"):
-            public_key = value.get("public_key")
-            if (
-                not isinstance(public_key, str)
-                or key(public_key).hex() != public_key
-                or public_key in seen
-            ):
-                raise malformed("public_key")
-            seen.add(public_key)
-            sources = {}
-            for name in ("legacy", "additional"):
-                grant = value.get(name)
-                if grant is None:
-                    sources[name] = None
-                    continue
-                expiry = text_integer(grant.get("expires_at"), "expires_at", True)
-                expired = flag(grant, "expired")
-                if expired != (expiry * 1000 <= checked):
-                    raise malformed("expired")
-                sources[name] = {
-                    "expires_at": timestamp(expiry * 1000),
-                    "expired": expired,
-                }
-            legacy_count += sources["legacy"] is not None
-            additional_count += sources["additional"] is not None
-            if legacy_count > 1 or additional_count > 8 or not any(sources.values()):
-                raise malformed("agents")
-            if (
-                sources["legacy"] is not None
-                and not legacy_seen
-                or sources["additional"] is not None
-                and registry != "present"
-            ):
-                raise malformed("agents")
-            authorized = flag(value, "authorized")
-            live = (
-                sources["legacy"] is not None
-                and not sources["legacy"]["expired"]
-                or ready
-                and sources["additional"] is not None
-                and not sources["additional"]["expired"]
-            )
-            if (
-                authorized
-                and public_key != owner
-                and (conflict is not None or not live)
-            ):
-                raise malformed("authorized")
-            grants.append(
-                {"public_key": public_key, **sources, "authorized": authorized}
-            )
-        return {
-            "owner": owner,
-            "agents": grants,
-            "observation": observation,
-            "checked_at": timestamp(checked),
-            "ready": ready,
-            "legacy_observed": legacy_seen,
-            "registry": registry,
-            "conflict_height": None if conflict is None else str(conflict),
-        }
-
     async def portfolio(self, address: str, agent: Agent | None = None) -> dict:
         owner = self._owner(address)
         markets, wire, state = await asyncio.gather(
             self._markets(),
-            self._request("/v1/account?" + urlencode({"account": owner})),
+            self._request("/v2/account?" + urlencode({"account": owner})),
             self._owner_state(address),
             return_exceptions=True,
         )
@@ -550,43 +450,6 @@ class PerpsSdk:
         if agent is not None and account["exists"]:
             public = self._agent(agent).public_key
             authorized = agent_authorized(account, public)
-            if not authorized:
-                registry_address, bump = pda(
-                    [b"agents", self._exchange, key(address)], self._program
-                )
-                try:
-                    held = (await self._chain.accounts([registry_address]))[0]
-                    if held is not None and not (
-                        held["owner"] == SYSTEM
-                        and not held["data"]
-                        and not held["is_executable"]
-                    ):
-                        data = held["data"]
-                        if (
-                            held["owner"] != self._program
-                            or held["is_executable"]
-                            or len(data) != 400
-                            or data[:8] != b"PXAGENT1"
-                            or data[8:40] != self._exchange
-                            or data[40:72] != key(address)
-                            or data[72] != bump
-                            or data[73] != 1
-                        ):
-                            raise malformed("agent_registry")
-                        authorized = any(
-                            data[80 + i * 40 : 112 + i * 40].hex() == public
-                            and struct.unpack_from("<q", data, 112 + i * 40)[0]
-                            > int(self.clock() / 1000)
-                            for i in range(8)
-                        )
-                except ReadError as error:
-                    if error.kind in (
-                        "malformed-response",
-                        "invalid-argument",
-                        "aborted",
-                    ):
-                        raise
-                    authorized = None
         if (
             isinstance(wire, ReadError)
             and wire.detail.get("server_code") == "unknown_account"
@@ -612,7 +475,7 @@ class PerpsSdk:
     async def fills(self, address: str) -> list[dict]:
         markets, values = await asyncio.gather(
             self._markets(),
-            self._request("/v1/fills?" + urlencode({"account": self._owner(address)})),
+            self._request("/v2/fills?" + urlencode({"account": self._owner(address)})),
         )
         return [fill_model(value, markets) for value in rows(values, 200)]
 
@@ -620,7 +483,7 @@ class PerpsSdk:
         markets, values = await asyncio.gather(
             self._markets(),
             self._request(
-                "/v1/orders/history?" + urlencode({"account": self._owner(address)})
+                "/v2/orders/history?" + urlencode({"account": self._owner(address)})
             ),
         )
         result = []
@@ -684,7 +547,7 @@ class PerpsSdk:
     async def funding_payments(self, address: str) -> list[dict]:
         values = rows(
             await self._request(
-                "/v1/funding/payments?" + urlencode({"account": self._owner(address)})
+                "/v2/funding/payments?" + urlencode({"account": self._owner(address)})
             ),
             720,
         )
@@ -719,7 +582,6 @@ class PerpsSdk:
         operator: bytes | None = None,
     ):
         account = pda([b"account", self._exchange, owner], self._program)[0]
-        registry = pda([b"agents", self._exchange, owner], self._program)[0]
         vault = pda([b"vault", self._exchange], self._program)[0]
         authority = pda([b"authority", self._exchange], self._program)[0]
         ro = lambda k: meta(k)
@@ -736,18 +598,6 @@ class PerpsSdk:
         elif tag == 3:
             accounts = [sign(owner), ro(self._exchange), rw(account)]
             data = agent + struct.pack("<q", expires)
-        elif tag == 10:
-            accounts = [
-                meta(owner, True, True),
-                ro(self._exchange),
-                ro(account),
-                rw(registry),
-                ro(SYSTEM),
-            ]
-            data = agent + struct.pack("<q", expires)
-        elif tag == 11:
-            accounts = [sign(owner), ro(self._exchange), rw(account), rw(registry)]
-            data = agent
         elif tag == 4:
             accounts = [
                 sign(owner),
@@ -827,53 +677,6 @@ class PerpsSdk:
         )
         self._markets_at = float("-inf")
         return {"txid": txid}
-
-    async def register_agent(
-        self,
-        address: str,
-        agent_public_key: str,
-        signer,
-        *,
-        expires_at: str | None = None,
-        on_phase=None,
-    ) -> dict:
-        owner = key(address)
-        agent = self._agent_key(agent_public_key)
-        now = int(self.clock() / 1000)
-        if expires_at is None:
-            expires = now + 30 * 86400
-        else:
-            try:
-                expiry_ms = milliseconds(expires_at)
-                import re
-
-                if re.search(r"\.\d*[1-9]\d*", expires_at):
-                    raise ValueError("Fractional expiry")
-            except ValueError:
-                raise invalid("expires_at", "must be an ISO timestamp") from None
-            if expiry_ms % 1000:
-                raise invalid("expires_at", "must have whole-second precision")
-            expires = expiry_ms // 1000
-            if not now < expires <= now + 30 * 86400:
-                raise invalid("expires_at", "must be in the next thirty days")
-        return await self._wallet(
-            owner,
-            [self._instruction(10, owner, agent=agent, expires=expires)],
-            signer,
-            on_phase=on_phase,
-        )
-
-    async def revoke_agent(
-        self, address: str, agent_public_key: str, signer, *, on_phase=None
-    ) -> dict:
-        owner = key(address)
-        agent = self._agent_key(agent_public_key)
-        return await self._wallet(
-            owner,
-            [self._instruction(11, owner, agent=agent)],
-            signer,
-            on_phase=on_phase,
-        )
 
     async def enable_trading(
         self, address: str, agent_public_key: str, signer, *, on_phase=None
@@ -1012,7 +815,7 @@ class PerpsSdk:
         if destination != "wallet":
             raise invalid("destination", "must be wallet")
         info, state = await asyncio.gather(
-            self._request("/v1/info"), self._owner_state(address)
+            self._request("/v2/info"), self._owner_state(address)
         )
         if (
             info.get("exchange") != self._exchange.hex()
@@ -1051,7 +854,7 @@ class PerpsSdk:
         async def submit(transaction):
             try:
                 result = await self._request(
-                    "/v1/withdraw",
+                    "/v2/withdraw",
                     {"transaction": wire_transaction(transaction)},
                     timeout=75,
                 )
@@ -1145,6 +948,11 @@ class PerpsSdk:
             "account": self._owner(address),
             "market": market,
             **terms,
+            **(
+                {"builder": copy.deepcopy(self._builder)}
+                if self._builder is not None
+                else {}
+            ),
             "expires_at_ms": integer(
                 (
                     expires_at_ms
@@ -1157,7 +965,7 @@ class PerpsSdk:
         }
         tag = (
             "arch-perps/order/v2"
-            if order.get("slippage_margin", 0)
+            if order.get("slippage_margin", 0) or order.get("builder") is not None
             else "arch-perps/order/v1"
         )
         return self._agent(agent).sign(tag, self._exchange.hex(), order)
@@ -1181,7 +989,7 @@ class PerpsSdk:
     async def _batch(self, actions: list[dict]) -> dict:
         if not 1 <= len(actions) <= 64:
             raise invalid("actions", "must contain 1 to 64 items")
-        answer = row(await self._request("/v1/batch", {"actions": actions}))
+        answer = row(await self._request("/v2/batch", {"actions": actions}))
         outcomes = rows(answer.get("outcomes"), len(actions), "outcomes")
         if len(outcomes) != len(actions):
             raise malformed("outcomes", "does not answer every submitted action")
@@ -1253,6 +1061,16 @@ class PerpsSdk:
         if value is None:
             return {}
         try:
+            splitting = {
+                market
+                for market, (_, model) in markets.items()
+                if model["split"] is not None
+            }
+            if any(
+                (held["order"] if "order" in held else held)["market"] in splitting
+                for held in [*value.get("positions", []), *value.get("orders", [])]
+            ):
+                return {}
             return {"trading": trading_account(value, markets, self._asset)}
         except (ReadError, KeyError, TypeError, ValueError):
             return {}
@@ -1276,14 +1094,19 @@ class PerpsSdk:
         if not fills:
             raise malformed("fills", "is empty for a filled order")
         total = sum(pm.ratio(value["size"]) for value in fills)
-        average = (
-            sum(pm.ratio(value["size"]) * pm.ratio(value["price"]) for value in fills)
-            / total
+        if total <= 0:
+            raise malformed("fills", "contains no filled lots")
+        average = pm.average_price(
+            [
+                {"lots": abs(n(value, "lots", True)), "price": n(value, "price")}
+                for value in outcome["fills"]
+            ],
+            pm.units_of_market(public),
         )
         return {
             "status": "filled",
             "size": pm.decimal(total, pm.units_of_market(public).size_decimals),
-            "price": pm.decimal(average, self._asset["decimals"]),
+            "price": average,
             "fills": fills,
             **self._answered(outcome, markets),
         }
@@ -1390,15 +1213,7 @@ class PerpsSdk:
                     if quote_id is None
                     else {"type": "rfq", "rfq_id": self._quote_id(quote_id)}
                 )
-                tier = next(
-                    (level for level in wire["levels"] if level["max_lots"] >= lots),
-                    None,
-                )
-                unbounded = (
-                    wire["mark_price"]
-                    if tier is None
-                    else tier["ask" if side == "buy" else "bid"]
-                )
+                unbounded = wire["mark_price"]
             terms = {
                 "side": side,
                 "lots": lots,
@@ -1443,7 +1258,7 @@ class PerpsSdk:
                 }
                 tag = (
                     "arch-perps/order-with-exits/v2"
-                    if terms.get("slippage_margin")
+                    if terms.get("slippage_margin") or self._builder is not None
                     else "arch-perps/order-with-exits/v1"
                 )
                 action = {
@@ -1475,11 +1290,8 @@ class PerpsSdk:
         return integer(int(value), "quote_id")
 
     async def _quote(self, address, market, size, agent, *, expected_lot_size=None):
-        markets = await self._markets(press=True, fresh=expected_lot_size is not None)
+        markets = await self._markets(fresh=True)
         wire, public = self._market(markets, market)
-        if public["split"] is not None:
-            markets = await self._markets(fresh=True)
-            wire, public = self._market(markets, market)
         if expected_lot_size is not None and public["lot_size"] != expected_lot_size:
             raise refusal("lot-changed", "Market lot changed before requesting a quote")
         lots = self._lots(public, size)
@@ -1489,47 +1301,27 @@ class PerpsSdk:
             "lots": lots,
             "nonce": self._nonce(),
         }
-        result = await self._request(
-            "/v1/rfq",
-            self._agent(agent).sign("arch-perps/rfq/v1", self._exchange.hex(), message),
+        result = row(
+            await self._request(
+                "/v2/rfq",
+                self._agent(agent).sign(
+                    "arch-perps/rfq/v1", self._exchange.hex(), message
+                ),
+            )
         )
-        identity = None
-        for attempt in range(401):
-            result = row(result)
-            current = n(result, "id")
-            if (
-                identity is not None
-                and current != identity
-                or result.get("account") != message["account"]
-                or n(result, "market") != market
-                or n(result, "lots") != lots
-            ):
-                raise refusal(
-                    "quote-mismatch", "Maker quoted another account, market or size"
-                )
-            identity = current
-            if flag(result, "priced"):
-                n(result, "bid")
-                n(result, "ask")
-                return result, public, markets
-            if int(self.clock()) >= n(result, "expires_at_ms") or attempt == 400:
-                raise ReadError(
-                    "insufficient-liquidity",
-                    {"reason": "quote-not-priced"},
-                    "Maker did not price the request",
-                )
-            await self.sleep(0.15)
-            try:
-                result = await self._request(f"/v1/rfq/{identity}")
-            except ReadError as error:
-                if error.detail.get("server_code") == "unknown_rfq":
-                    raise ReadError(
-                        "insufficient-liquidity",
-                        {"reason": "quote-not-priced"},
-                        "Quote expired",
-                    ) from error
-                raise
-        raise AssertionError("Unreachable")
+        if (
+            result.get("account") != message["account"]
+            or n(result, "market") != market
+            or n(result, "lots") != lots
+        ):
+            raise refusal(
+                "quote-mismatch", "Quote does not match requested owner, market or size"
+            )
+        for field in ("id", "expires_at_ms", "bid", "ask"):
+            n(result, field)
+        if not 0 < result["bid"] < result["ask"]:
+            raise malformed("bid/ask", "is not a two-sided price")
+        return result, public, markets
 
     async def request_quote(
         self, address: str, market: int, size: str, agent: Agent
@@ -1576,25 +1368,25 @@ class PerpsSdk:
 
     async def _trade(
         self,
-        address: str,
-        market: int,
-        side: str,
-        size: str,
-        reference_price: str,
-        slippage_percent: str,
-        agent: Agent,
+        address,
+        market,
+        side,
+        size,
+        reference_price,
+        slippage_percent,
+        agent,
         *,
         reduce_only=False,
         margin=None,
         take_profit_price=None,
         stop_loss_price=None,
         expected_lot_size=None,
-    ) -> dict:
+    ):
         self._owner(address)
         self._agent(agent)
-        margin = copy.deepcopy(margin)
         if side not in ("buy", "sell"):
             raise invalid("side", "must be buy or sell")
+        margin = copy.deepcopy(margin)
         try:
             reference, slippage = pm.ratio(reference_price), pm.ratio(slippage_percent)
         except (TypeError, ValueError):
@@ -1609,17 +1401,6 @@ class PerpsSdk:
             take_profit_price is not None or stop_loss_price is not None
         ):
             raise invalid("reduce_only", "cannot open exits")
-        held = await self._markets(
-            press=True,
-            fresh=expected_lot_size is not None
-            or (
-                margin is not None
-                and margin.get("mode") == "isolated"
-                and not reduce_only
-            ),
-        )
-        if self._market(held, market)[1]["split"] is not None:
-            held = await self._markets(fresh=True)
 
         def terms_of(markets):
             wire, public = self._market(markets, market)
@@ -1629,8 +1410,9 @@ class PerpsSdk:
             ):
                 raise refusal("lot-changed", "Market lot changed before the trade")
             lots = self._lots(public, size)
-            u = pm.units_of_market(public)
-            worst = pm.worst_price_atoms(side, reference, slippage, u)
+            worst = pm.worst_price_atoms(
+                side, reference, slippage, pm.units_of_market(public)
+            )
             if side == "buy" and worst == 0:
                 raise invalid("reference_price", "rounds the buy limit to zero")
             terms = {
@@ -1651,20 +1433,50 @@ class PerpsSdk:
             )
             return wire, public, terms, triggers
 
-        wire, public, terms, triggers = terms_of(held)
-        protects = any(value is not None for value in triggers)
-        standing = any(level["max_lots"] >= terms["lots"] for level in wire["levels"])
-        if protects and standing:
+        isolated = (
+            margin is not None and margin.get("mode") == "isolated" and not reduce_only
+        )
+        try:
+            held = await self._markets(
+                press=True, fresh=isolated or expected_lot_size is not None
+            )
+        except ReadError as error:
+            error.detail["step"] = "markets"
+            raise
+        if self._market(held, market)[1]["split"] is not None:
+            held = await self._markets(fresh=True)
+        try:
+            wire, public, terms, triggers = terms_of(held)
+        except ReadError as error:
+            if error.kind != "invalid-argument" or error.detail.get("reason") not in (
+                "take_profit_price",
+                "stop_loss_price",
+            ):
+                raise
+            held = await self._markets(fresh=True)
+            wire, public, terms, triggers = terms_of(held)
+        if not any(value is not None for value in triggers):
+            order = self._outcome(
+                row(
+                    await self._request(
+                        "/v2/orders", self._signed_order(address, agent, market, terms)
+                    )
+                ),
+                public,
+                held,
+            )
+            return {"order": order, **self._trading_of(order)}
 
-            def build(markets):
-                wire, public, terms, triggers = terms_of(markets)
-                position = "long" if side == "buy" else "short"
-                check = self._check(
-                    wire,
-                    above=triggers[1] if position == "long" else triggers[0],
-                    below=triggers[0] if position == "long" else triggers[1],
-                )
-                actions = [
+        def build(markets):
+            wire, public, terms, triggers = terms_of(markets)
+            position = "long" if side == "buy" else "short"
+            check = self._check(
+                wire,
+                above=triggers[1] if position == "long" else triggers[0],
+                below=triggers[0] if position == "long" else triggers[1],
+            )
+            return (
+                [
                     check,
                     self._action(
                         {"order": self._signed_order(address, agent, market, terms)}
@@ -1672,128 +1484,18 @@ class PerpsSdk:
                     *self._exit_actions(
                         address, market, position, terms["lots"], agent, triggers
                     ),
-                ]
-                return actions, (public, triggers), 1
-
-            answer, (public, triggers), held = await self._checked([market], build)
-            error = self._refused(answer["outcomes"][1])
-            if error is None:
-                order = self._outcome(answer["outcomes"][1], public, held)
-                return {
-                    "order": order,
-                    "tp_sl": {
-                        **self._exit_outcomes(answer["outcomes"][2:], triggers),
-                        **self._answered(answer, held),
-                    },
-                    **self._answered(answer, held),
-                }
-            if error.detail.get("server_code") != "no_quote":
-                raise error
-        order = None
-        if standing and not protects:
-            try:
-                order = self._outcome(
-                    row(
-                        await self._request(
-                            "/v1/orders",
-                            self._signed_order(address, agent, market, terms),
-                        )
-                    ),
-                    public,
-                    held,
-                )
-            except ReadError as error:
-                if (
-                    error.detail.get("status") != 422
-                    or error.detail.get("server_code") != "no_quote"
-                ):
-                    raise
-        if order is None:
-            for attempt in range(2):
-                quote, quoted_market, _ = await self._quote(
-                    address, market, size, agent, expected_lot_size=public["lot_size"]
-                )
-                if quoted_market["lot_size"] != public["lot_size"]:
-                    raise refusal(
-                        "lot-changed", "Market lot changed before the quote was taken"
-                    )
-                if (
-                    quote["ask"] > terms["limit_price"]
-                    if side == "buy"
-                    else quote["bid"] < terms["limit_price"]
-                ):
-                    raise refusal(
-                        "price-moved", "Quoted price exceeds the slippage limit"
-                    )
-                quoted = {**terms, "kind": {"type": "rfq", "rfq_id": quote["id"]}}
-                try:
-                    order = self._outcome(
-                        row(
-                            await self._request(
-                                "/v1/orders",
-                                self._signed_order(address, agent, market, quoted),
-                            )
-                        ),
-                        public,
-                        held,
-                    )
-                    break
-                except ReadError as error:
-                    if (
-                        attempt
-                        or error.detail.get("status") != 422
-                        or error.detail.get("server_code")
-                        not in ("last_look", "unknown_rfq")
-                    ):
-                        raise
-        result = {
-            "order": order,
-            **({"trading": order["trading"]} if order and "trading" in order else {}),
-        }
-        if protects:
-            actions = [
-                self._check(wire),
-                *self._exit_actions(
-                    address,
-                    market,
-                    "long" if side == "buy" else "short",
-                    terms["lots"],
-                    agent,
-                    triggers,
-                ),
-            ]
-            try:
-                answer = await self._batch(actions)
-                error = self._refused(answer["outcomes"][0])
-                if error is not None:
-                    raise error
-                exits = {
-                    **self._exit_outcomes(answer["outcomes"][1:], triggers),
-                    **self._answered(answer, held),
-                }
-            except (ReadError, asyncio.CancelledError) as error:
-                if isinstance(error, asyncio.CancelledError):
-                    error = ReadError(
-                        "aborted",
-                        {"reason": "cancelled"},
-                        "Exit placement cancelled after the entry filled",
-                    )
-                failed = {"status": "failed", "error": self._failure(error)}
-                exits = {
-                    "take_profit": (
-                        copy.deepcopy(failed) if triggers[0] is not None else None
-                    ),
-                    "stop_loss": (
-                        copy.deepcopy(failed) if triggers[1] is not None else None
-                    ),
-                }
-            result.update(
-                {
-                    "tp_sl": exits,
-                    **({"trading": exits["trading"]} if "trading" in exits else {}),
-                }
+                ],
+                (public, triggers),
+                1,
             )
-        return result
+
+        answer, (public, triggers), held = await self._checked([market], build)
+        order = self._outcome(answer["outcomes"][1], public, held)
+        return {
+            "order": order,
+            "tp_sl": self._exit_outcomes(answer["outcomes"][2:], triggers),
+            **self._answered(answer, held),
+        }
 
     def _triggers(self, public, side, profit, stop, entry=None):
         if side not in ("long", "short"):
@@ -1931,7 +1633,7 @@ class PerpsSdk:
         markets, raw = await asyncio.gather(
             self._markets(fresh=True),
             self._request(
-                "/v1/account?" + urlencode({"account": self._owner(address)})
+                "/v2/account?" + urlencode({"account": self._owner(address)})
             ),
         )
         account = trading_account(raw, markets, self._asset)
@@ -2022,7 +1724,7 @@ class PerpsSdk:
         signed = self._agent(agent).sign(
             "arch-perps/cancel/v1", self._exchange.hex(), message
         )
-        answer = await self._request("/v1/orders/cancel", signed)
+        answer = await self._request("/v2/orders/cancel", signed)
         try:
             markets = await self._markets(press=True)
         except ReadError:
@@ -2204,31 +1906,8 @@ class PerpsSdk:
             for (close, wire, public, terms), outcome in zip(
                 chunk, answer["outcomes"][len(chunk) :]
             ):
-                fallback = False
                 try:
-                    error = self._refused(outcome)
-                    fallback = (
-                        error is not None
-                        and error.detail.get("server_code") == "no_quote"
-                        and close["at"] == "market"
-                    )
-                    if fallback:
-                        traded = await self._trade(
-                            address,
-                            wire["market"],
-                            terms["side"],
-                            close["size"],
-                            close["reference_price"],
-                            close["slippage_percent"],
-                            agent,
-                            reduce_only=True,
-                            expected_lot_size=public["lot_size"],
-                        )
-                        order = traded["order"]
-                        if not lost:
-                            answered = self._trading_of(traded)
-                    else:
-                        order = self._outcome(outcome, public, listed)
+                    order = self._outcome(outcome, public, listed)
                     outcomes.append(
                         {"market": wire["market"], "status": "sent", "order": order}
                     )
@@ -2273,67 +1952,6 @@ class PerpsSdk:
             ) from None
         if reference <= 0 or slip < 0:
             raise invalid("slippage_percent", "and reference are out of range")
-
-        async def sequential(approved_lot):
-            closed = (
-                await self._trade(
-                    address,
-                    market,
-                    closing,
-                    size,
-                    reference_price,
-                    slippage_percent,
-                    agent,
-                    reduce_only=True,
-                    expected_lot_size=approved_lot,
-                )
-            )["order"]
-            if closed["status"] != "filled":
-                raise malformed("status", "is not filled for a market close")
-            before = closed["fills"][0].get("outcome", {})
-            before = None if before is None else before.get("before")
-            if before is not None and pm.ratio(before["size"]) != pm.ratio(
-                closed["size"]
-            ):
-                return {
-                    "status": "closed",
-                    "closed": closed,
-                    "error": self._failure(
-                        refusal("position-changed", "Position changed before reversal")
-                    ),
-                }
-            try:
-                traded = await self._trade(
-                    address,
-                    market,
-                    closing,
-                    size,
-                    reference_price,
-                    slippage_percent,
-                    agent,
-                    expected_lot_size=approved_lot,
-                )
-                opened = traded["order"]
-                met = (
-                    opened["fills"][0].get("outcome")
-                    if opened["status"] == "filled"
-                    else None
-                )
-                return {
-                    "status": "merged" if met and met.get("before") else "reversed",
-                    "closed": closed,
-                    "opened": opened,
-                    **self._trading_of(traded),
-                }
-            except ReadError as error:
-                return {
-                    "status": "closed",
-                    "closed": closed,
-                    "error": self._failure(error),
-                }
-
-        if not any(level["max_lots"] >= lots for level in wire["levels"]):
-            return await sequential(public["lot_size"])
 
         def build(listed):
             fresh, model = self._market(listed, market)
@@ -2382,34 +2000,12 @@ class PerpsSdk:
             )
 
         answer, model, listed = await self._checked([market], build)
-        error = self._refused(answer["outcomes"][2])
-        if error is not None and error.detail.get("server_code") == "no_quote":
-            return await sequential(model["lot_size"])
         closed = self._outcome(answer["outcomes"][2], model, listed)
         if closed["status"] != "filled":
             raise malformed("status", "is not filled for a market close")
-        fallback = False
+        latest = self._answered(answer, listed)
         try:
-            error = self._refused(answer["outcomes"][3])
-            fallback = (
-                error is not None and error.detail.get("server_code") == "no_quote"
-            )
-            if fallback:
-                traded = await self._trade(
-                    address,
-                    market,
-                    closing,
-                    size,
-                    reference_price,
-                    slippage_percent,
-                    agent,
-                    expected_lot_size=model["lot_size"],
-                )
-                opened = traded["order"]
-                latest = self._trading_of(traded)
-            else:
-                opened = self._outcome(answer["outcomes"][3], model, listed)
-                latest = self._answered(answer, listed)
+            opened = self._outcome(answer["outcomes"][3], model, listed)
             met = (
                 opened["fills"][0].get("outcome")
                 if opened["status"] == "filled"
@@ -2426,7 +2022,7 @@ class PerpsSdk:
                 "status": "closed",
                 "closed": closed,
                 "error": self._failure(error),
-                **({} if fallback else self._answered(answer, listed)),
+                **latest,
             }
 
     async def adjust_margin(
@@ -2443,7 +2039,7 @@ class PerpsSdk:
             "nonce": self._nonce(),
         }
         answer = await self._request(
-            "/v1/margin",
+            "/v2/margin",
             self._agent(agent).sign(
                 "arch-perps/margin/v1", self._exchange.hex(), message
             ),
@@ -2472,7 +2068,7 @@ class PerpsSdk:
             "nonce": self._nonce(),
         }
         answer = await self._request(
-            "/v1/leverage",
+            "/v2/leverage",
             agent.sign("arch-perps/leverage/v1", self._exchange.hex(), message),
         )
         try:
@@ -2488,7 +2084,7 @@ class PerpsSdk:
 
         return parse_trading_history(
             await self._request(
-                "/v1/account/stats?" + urlencode({"account": self._owner(address)})
+                "/v2/account/stats?" + urlencode({"account": self._owner(address)})
             ),
             self._asset,
         )
@@ -2521,6 +2117,37 @@ class PerpsSdk:
         return result
 
     async def stream_prices(self) -> AsyncIterator[list[dict]]:
+        async with aclosing(
+            self._stream(
+                {"subscribe": "prices"},
+                "prices",
+                lambda body: self._prices(body.get("markets")),
+            )
+        ) as stream:
+            async for prices in stream:
+                yield prices
+
+    async def stream_maker_quotes(self, market: int) -> AsyncIterator[dict]:
+        integer(market, "market", maximum=65534)
+        fastest = float("inf")
+
+        def parse(body):
+            nonlocal fastest
+            if n(body, "market") != market:
+                return None
+            offset = self.clock() - n(body, "at_ms") - n(body, "age_ms")
+            fastest = min(fastest, offset)
+            return self._maker_quotes(body, offset - fastest)
+
+        async with aclosing(
+            self._stream(
+                {"subscribe": "maker_quotes", "market": market}, "maker_quotes", parse
+            )
+        ) as stream:
+            async for quotes in stream:
+                yield quotes
+
+    async def _stream(self, subscription, message_type, parse):
         if self.stream_url is None:
             raise ReadError(
                 "unavailable",
@@ -2531,7 +2158,7 @@ class PerpsSdk:
             async with self.websocket_connect(self.stream_url) as socket:
                 self._sockets.add(socket)
                 try:
-                    await socket.send('{"subscribe":"prices"}')
+                    await socket.send(json.dumps(subscription, separators=(",", ":")))
                     async for message in socket:
                         try:
                             parsed = json.loads(message)
@@ -2540,9 +2167,11 @@ class PerpsSdk:
                                 "stream", "contains non-JSON data"
                             ) from None
                         parsed = row(parsed, "stream")
-                        if parsed.get("type") != "prices":
+                        if parsed.get("type") != message_type:
                             continue
-                        yield self._prices(parsed.get("markets"))
+                        value = parse(parsed)
+                        if value is not None:
+                            yield value
                 finally:
                     self._sockets.discard(socket)
         except (OSError, TimeoutError, InvalidHandshake) as error:
@@ -2638,3 +2267,219 @@ class PerpsSdk:
     @staticmethod
     def _trading_of(answer):
         return {"trading": answer["trading"]} if "trading" in answer else {}
+
+    @staticmethod
+    def _builder_fee(builder):
+        if builder is None:
+            return None
+        if not isinstance(builder, Mapping):
+            raise invalid("builder", "must name an address and fee_ppm")
+        return {
+            "builder": key(builder.get("address"), "builder.address").hex(),
+            "fee_ppm": integer(
+                builder.get("fee_ppm"), "builder.fee_ppm", minimum=1, maximum=1000
+            ),
+        }
+
+    async def _owner_signature(self, tag, message, signer):
+        challenge = message_digest(
+            tag, self._exchange, encode_message(tag, message)
+        ).hex()
+        try:
+            raw = (
+                await invoke(signer.sign_digest, challenge.encode("ascii").hex())
+                if hasattr(signer, "sign_digest")
+                else await invoke(signer, challenge)
+            )
+            if not raw:
+                raise ValueError("User rejected signing")
+            return {**message, "signature": extract_signature(raw).hex()}
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise transaction_failure(error, outcome="not-broadcast") from error
+
+    async def api_keys(self, address: str) -> dict:
+        owner = self._owner(address)
+        return api_keys_model(
+            await self._request("/v2/api-keys?" + urlencode({"account": owner})), owner
+        )
+
+    def _approval_keys(self, address, public_key):
+        owner = self._owner(address)
+        agent = self._agent_key(public_key).hex()
+        if agent == owner:
+            raise invalid("agent_public_key", "cannot be the owner's own key")
+        return owner, agent
+
+    async def approve_api_key(
+        self,
+        address: str,
+        agent_public_key: str,
+        signer,
+        *,
+        valid_until=...,
+        lifetime_ms=None,
+    ) -> dict:
+        owner, agent = self._approval_keys(address, agent_public_key)
+        if valid_until is not ... and lifetime_ms is not None:
+            raise invalid("lifetime_ms", "cannot be named beside valid_until")
+        if valid_until is not ... and valid_until is not None:
+            try:
+                end = milliseconds(valid_until)
+            except (TypeError, ValueError):
+                raise invalid("valid_until", "must be an RFC 3339 time") from None
+        if lifetime_ms is not None:
+            integer(lifetime_ms, "lifetime_ms", minimum=1)
+        current = row(
+            await self._request("/v2/api-keys?" + urlencode({"account": owner}))
+        )
+        api_keys_model(current, owner)
+        now = integer(view_integer(current, "checked_at_ms"), "checked_at_ms")
+        if valid_until is ...:
+            end = now + (30 * 86400000 if lifetime_ms is None else lifetime_ms)
+        elif valid_until is None:
+            end = 0
+        if valid_until is not None and not now < end <= 8640000000000000:
+            raise invalid(
+                "valid_until",
+                "must end after the engine's clock and within supported times",
+            )
+        message = {
+            "account": owner,
+            "agent": agent,
+            "valid_until_ms": end,
+            "expires_at_ms": integer(now + 300000, "expires_at_ms"),
+            "nonce": integer(view_integer(current, "nonce") + 1, "nonce"),
+        }
+        signed = await self._owner_signature(
+            "arch-perps/api-key-approve/v1", message, signer
+        )
+        return api_keys_model(
+            await self._request("/v2/api-keys/approve", signed), owner
+        )
+
+    async def revoke_api_key(self, address: str, agent_public_key: str, signer) -> dict:
+        owner, agent = self._approval_keys(address, agent_public_key)
+        current = row(
+            await self._request("/v2/api-keys?" + urlencode({"account": owner}))
+        )
+        api_keys_model(current, owner)
+        message = {
+            "account": owner,
+            "agent": agent,
+            "expires_at_ms": integer(
+                view_integer(current, "checked_at_ms") + 300000, "expires_at_ms"
+            ),
+            "nonce": integer(view_integer(current, "nonce") + 1, "nonce"),
+        }
+        signed = await self._owner_signature(
+            "arch-perps/api-key-revoke/v1", message, signer
+        )
+        return api_keys_model(await self._request("/v2/api-keys/revoke", signed), owner)
+
+    async def builders(self, address: str) -> dict:
+        owner = self._owner(address)
+        return builders_model(
+            await self._request("/v2/builders?" + urlencode({"account": owner})), owner
+        )
+
+    async def builder_earnings(self, address: str) -> dict:
+        owner = self._owner(address)
+        return builder_earnings_model(
+            await self._request(
+                "/v2/builders/earnings?" + urlencode({"builder": owner})
+            ),
+            owner,
+            self._asset,
+        )
+
+    async def approve_builder_fee(
+        self, address: str, builder: str, max_fee_ppm: int, signer
+    ) -> dict:
+        owner = self._owner(address)
+        builder = self._owner(builder)
+        if builder == owner:
+            raise invalid("builder", "cannot be the owner's own account")
+        integer(max_fee_ppm, "max_fee_ppm", maximum=1000)
+        current = row(
+            await self._request("/v2/builders?" + urlencode({"account": owner}))
+        )
+        builders_model(current, owner)
+        if max_fee_ppm > current["max_fee_ppm"]:
+            raise invalid("max_fee_ppm", "exceeds the engine's cap")
+        message = {
+            "account": owner,
+            "builder": builder,
+            "max_fee_ppm": max_fee_ppm,
+            "expires_at_ms": integer(
+                view_integer(current, "checked_at_ms") + 300000, "expires_at_ms"
+            ),
+            "nonce": integer(view_integer(current, "nonce") + 1, "nonce"),
+        }
+        signed = await self._owner_signature(
+            "arch-perps/builder-fee-approve/v1", message, signer
+        )
+        return builders_model(
+            await self._request("/v2/builders/approve", signed), owner
+        )
+
+    def _maker_quotes(self, value, age=0):
+        value = row(value)
+        if value.get("type") != "maker_quotes" or value.get("version") != 2:
+            raise malformed("maker_quotes", "has an unsupported type or version")
+        market = n(value, "market")
+        if market >= 65535:
+            raise malformed("market")
+        at = n(value, "at_ms")
+        valid = n(value, "valid_for_ms")
+        held_age = n(value, "age_ms")
+        lots = n(value, "max_lots")
+        units = pm.market_units(n(value, "lots_per_unit"), self._asset["decimals"])
+        model = value.get("model")
+        if "model" not in value:
+            raise malformed("model")
+        if model is not None:
+            model = row(model, "model")
+            fields = ("mid", "buy_bps", "sell_bps", "bps_per_100k", "impact_k")
+            if (
+                any(
+                    type(model.get(f)) not in (float, int)
+                    or not standard_math.isfinite(model[f])
+                    for f in fields
+                )
+                or model["mid"] <= 0
+            ):
+                raise malformed("model", "has invalid coefficients")
+            model = {f: model[f] for f in fields}
+        remaining = max(0, valid - held_age - age)
+        if model is None or remaining == 0:
+            return {
+                "market": market,
+                "as_of_ms": at,
+                "valid_for_ms": 0,
+                "lot_size": None,
+                "max_size": None,
+                "model": None,
+            }
+        if units is None or lots == 0:
+            raise malformed("max_lots", "does not name a usable quote size")
+        return {
+            "market": market,
+            "as_of_ms": at,
+            "valid_for_ms": remaining,
+            "lot_size": pm.size_of_lots(1, units),
+            "max_size": pm.size_of_lots(lots, units),
+            "model": model,
+        }
+
+    async def maker_quotes(self, market: int) -> dict:
+        integer(market, "market", maximum=65534)
+        started = self.clock()
+        result = self._maker_quotes(
+            await self._request(f"/v2/maker-quotes/{market}"),
+            max(0, self.clock() - started),
+        )
+        if result["market"] != market:
+            raise malformed("market", "does not match the requested market")
+        return result

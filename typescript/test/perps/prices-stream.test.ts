@@ -4,7 +4,7 @@ import { createSdk, mergePerpsPrices, type Fetch, type NetworkRegistry, type Per
 import { recordedRegistry } from "../fixtures/recorded-registry.js";
 
 // The engine's `prices` stream (`perps/crates/server/src/app.rs`, `MarketPrices`) through `createSdk` over a scripted
-// socket, and the overlay of what it streams on the market list `GET /v1/markets` answers.
+// socket, and the overlay of what it streams on the market list `GET /v2/markets` answers.
 
 const MINT = "ab".repeat(32);
 const REGISTRY: NetworkRegistry = {
@@ -16,9 +16,9 @@ const REGISTRY: NetworkRegistry = {
 const MARKED_AT = 1_795_063_625_539;
 const NOW = MARKED_AT + 2_000;
 
-/** `GET /v1/markets` as the local engine answered it on 2026-11-19, with open interest and a day's candles set. */
-const BTC = { market: 0, symbol: "BTC-PERP", lots_per_unit: 10000, index_price: 6368096, mark_price: 6368096, mark_at_ms: MARKED_AT, levels: [{ max_lots: 10000, bid: 6367459, ask: 6368733 }], funding_rate_ppm_per_hour: -12, long_lots: 25000, short_lots: 5000, initial_margin_ppm: 50000, maintenance_margin_ppm: 25000, max_order_lots: 100000, max_position_lots: 1000000, open_24h: 6200000, open_24h_at_ms: MARKED_AT - 86_400_000, high_24h: 6400000, low_24h: 6100000 };
-const ETH = { market: 1, symbol: "ETH-PERP", lots_per_unit: 1000, index_price: 1804331, mark_price: 1804331, mark_at_ms: MARKED_AT, levels: [], funding_rate_ppm_per_hour: 0, long_lots: 0, short_lots: 0, initial_margin_ppm: 50000, maintenance_margin_ppm: 25000, max_order_lots: 250000, max_position_lots: 2500000 };
+/** `GET /v2/markets` as the local engine answered it on 2026-11-19, with open interest and a day's candles set. */
+const BTC = { market: 0, symbol: "BTC-PERP", lots_per_unit: 10000, index_price: 6368096, mark_price: 6368096, mark_at_ms: MARKED_AT, bid: 6367459, ask: 6368733, funding_rate_ppm_per_hour: -12, long_lots: 25000, short_lots: 5000, initial_margin_ppm: 50000, maintenance_margin_ppm: 25000, max_order_lots: 100000, max_position_lots: 1000000, open_24h: 6200000, open_24h_at_ms: MARKED_AT - 86_400_000, high_24h: 6400000, low_24h: 6100000 };
+const ETH = { market: 1, symbol: "ETH-PERP", lots_per_unit: 1000, index_price: 1804331, mark_price: 1804331, mark_at_ms: MARKED_AT, bid: null, ask: null, funding_rate_ppm_per_hour: 0, long_lots: 0, short_lots: 0, initial_margin_ppm: 50000, maintenance_margin_ppm: 25000, max_order_lots: 250000, max_position_lots: 2500000 };
 
 interface ScriptedSocket {
   readonly url: string;
@@ -43,14 +43,14 @@ function scripted(): { readonly factory: WebSocketFactory; readonly sockets: Scr
 }
 
 function sdkOver(markets: readonly object[], webSocket?: WebSocketFactory, now = NOW): Sdk {
-  const fetch: Fetch = (url) => Promise.resolve({ status: 200, headers: { get: () => null }, text: () => Promise.resolve(url.endsWith("/v1/markets") ? JSON.stringify(markets) : "{}") });
+  const fetch: Fetch = (url) => Promise.resolve({ status: 200, headers: { get: () => null }, text: () => Promise.resolve(url.endsWith("/v2/markets") ? JSON.stringify(markets) : "{}") });
   return createSdk({
     networkId: "mainnet",
     fetch,
     indexerRpc: { baseUrl: "https://rpc.test" },
     indexerRest: { baseUrl: "https://rest.test" },
     validatorRpc: { baseUrl: "https://node.test" },
-    perps: { baseUrl: "https://perps.test", streamUrl: "wss://perps.test/v1/ws" },
+    perps: { baseUrl: "https://perps.test", streamUrl: "wss://perps.test/v2/ws" },
     ...(webSocket === undefined ? {} : { webSocket }),
     registry: REGISTRY,
     clock: () => now,
@@ -71,7 +71,7 @@ describe("sdk.perps.streamPrices", () => {
     const stream = sdkOver([BTC], factory).perps.streamPrices({ onPrices: (prices) => void received.push(prices), onEnd: (end) => void ends.push(end) });
     expect(stream).not.toBeNull();
     const [socket] = sockets;
-    expect(socket?.url).toBe("wss://perps.test/v1/ws");
+    expect(socket?.url).toBe("wss://perps.test/v2/ws");
     expect(socket?.sent).toEqual([]);
     socket?.events.onOpen();
     expect(socket?.sent).toEqual(['{"subscribe":"prices"}']);

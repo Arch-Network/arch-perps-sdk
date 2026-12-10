@@ -34,7 +34,7 @@ async def engine():
         }
     )
     state["positions"] = {
-        p["market"]: p["size"] for p in state["raw"]["/v1/account"]["positions"]
+        p["market"]: p["size"] for p in state["raw"]["/v2/account"]["positions"]
     }
 
     def verify(tag, signed):
@@ -51,7 +51,7 @@ async def engine():
         message = verify(
             (
                 "arch-perps/order/v2"
-                if signed.get("slippage_margin")
+                if signed.get("slippage_margin") or signed.get("builder") is not None
                 else "arch-perps/order/v1"
             ),
             signed,
@@ -97,7 +97,7 @@ async def engine():
                 200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}
             )
         if request.method == "GET":
-            if path.startswith("/v1/rfq/"):
+            if path.startswith("/v2/rfq/"):
                 state["quote_reads"] += 1
                 quote = {
                     **state["quote"],
@@ -107,7 +107,7 @@ async def engine():
                 }
                 return httpx.Response(200, json=quote)
             return httpx.Response(200, json=state["raw"][path])
-        if path == "/v1/rfq":
+        if path == "/v2/rfq":
             message = verify("arch-perps/rfq/v1", body)
             state["quote"] = {
                 "id": 50,
@@ -115,12 +115,12 @@ async def engine():
                 "market": message["market"],
                 "lots": message["lots"],
                 "priced": not state["pending_quote"],
-                "bid": None if state["pending_quote"] else 6367459,
-                "ask": None if state["pending_quote"] else 6368733,
+                "bid": 6367459,
+                "ask": 6368733,
                 "expires_at_ms": state["now"] + 1500,
             }
             return httpx.Response(200, json=state["quote"])
-        if path == "/v1/batch":
+        if path == "/v2/batch":
             if state["no_batch"]:
                 return httpx.Response(
                     404, json={"error": "not_found", "message": "No route"}
@@ -166,6 +166,7 @@ async def engine():
                         (
                             "arch-perps/order-with-exits/v2"
                             if signed["order"].get("slippage_margin")
+                            or signed["order"].get("builder") is not None
                             else "arch-perps/order-with-exits/v1"
                         ),
                         signed,
@@ -183,22 +184,22 @@ async def engine():
                 if "error" in outcome and value["stop_if_refused"]:
                     stopped = True
             return httpx.Response(
-                200, json={"outcomes": outcomes, "account": state["raw"]["/v1/account"]}
+                200, json={"outcomes": outcomes, "account": state["raw"]["/v2/account"]}
             )
-        if path == "/v1/orders":
+        if path == "/v2/orders":
             if state["drop_order"]:
                 raise httpx.ReadTimeout("lost order")
             outcome = take_order(body)
             return httpx.Response(422 if "error" in outcome else 200, json=outcome)
-        if path == "/v1/orders/cancel":
+        if path == "/v2/orders/cancel":
             verify("arch-perps/cancel/v1", body)
-        elif path == "/v1/margin":
+        elif path == "/v2/margin":
             verify("arch-perps/margin/v1", body)
-        elif path == "/v1/leverage":
+        elif path == "/v2/leverage":
             verify("arch-perps/leverage/v1", body)
         else:
             raise AssertionError(path)
-        return httpx.Response(200, json={"account": state["raw"]["/v1/account"]})
+        return httpx.Response(200, json={"account": state["raw"]["/v2/account"]})
 
     from arch_perps_sdk.defaults import MAINNET
 
@@ -230,8 +231,8 @@ async def test_limit_order_uses_checked_batch_and_correct_units(engine):
     assert result["status"] == "resting"
     assert state["orders"][0]["lots"] == 10
     assert state["orders"][0]["limit_price"] == 6368096
-    assert len([c for c in state["calls"] if c[0] == "/v1/batch"]) == 1
-    assert not [c for c in state["calls"] if c[0] == "/v1/orders"]
+    assert len([c for c in state["calls"] if c[0] == "/v2/batch"]) == 1
+    assert not [c for c in state["calls"] if c[0] == "/v2/orders"]
 
 
 async def test_market_check_can_retry_only_after_explicit_untaken_refusal(engine):
@@ -240,9 +241,9 @@ async def test_market_check_can_retry_only_after_explicit_untaken_refusal(engine
     await sdk.place_order(
         state["owner"], 0, "buy", "0.001", AGENT, type="limit", limit_price="60000"
     )
-    assert len([c for c in state["calls"] if c[0] == "/v1/batch"]) == 2
+    assert len([c for c in state["calls"] if c[0] == "/v2/batch"]) == 2
     assert len(state["orders"]) == 1
-    assert len([c for c in state["calls"] if c[0] == "/v1/markets"]) == 2
+    assert len([c for c in state["calls"] if c[0] == "/v2/markets"]) == 2
 
 
 @pytest.mark.parametrize("flag", ["drop_batch", "no_batch"])
@@ -255,8 +256,8 @@ async def test_lost_or_missing_batch_is_never_replayed_as_individual_orders(
         await sdk.place_order(
             state["owner"], 0, "buy", "0.001", AGENT, type="limit", limit_price="60000"
         )
-    assert len([c for c in state["calls"] if c[0] == "/v1/batch"]) == 1
-    assert not [c for c in state["calls"] if c[0] == "/v1/orders"]
+    assert len([c for c in state["calls"] if c[0] == "/v2/batch"]) == 1
+    assert not [c for c in state["calls"] if c[0] == "/v2/orders"]
 
 
 async def test_isolated_margin_and_v2_signing(engine):
@@ -288,7 +289,7 @@ async def test_resting_order_bracket_is_one_signed_submission(engine):
         take_profit_price="70000",
         stop_loss_price="60000",
     )
-    batch = next(body for path, body in state["calls"] if path == "/v1/batch")
+    batch = next(body for path, body in state["calls"] if path == "/v2/batch")
     assert "order_with_exits" in batch["actions"][1]["action"]
 
 
@@ -308,9 +309,9 @@ async def test_trade_with_exits_has_one_checked_exchange(engine):
     assert result["order"]["status"] == "filled"
     assert result["tp_sl"]["take_profit"]["status"] == "resting"
     assert result["tp_sl"]["stop_loss"]["status"] == "resting"
-    batch = next(body for path, body in state["calls"] if path == "/v1/batch")
+    batch = next(body for path, body in state["calls"] if path == "/v2/batch")
     assert len(batch["actions"]) == 4
-    assert not [c for c in state["calls"] if c[0] == "/v1/orders"]
+    assert not [c for c in state["calls"] if c[0] == "/v2/orders"]
 
 
 async def test_trade_lost_answer_is_not_retried(engine):
@@ -318,18 +319,18 @@ async def test_trade_lost_answer_is_not_retried(engine):
     state["drop_order"] = True
     with pytest.raises(ReadError):
         await sdk.trade(state["owner"], 0, "buy", "0.001", "63680.96", "1", AGENT)
-    assert len([c for c in state["calls"] if c[0] == "/v1/orders"]) == 1
-    assert not [c for c in state["calls"] if c[0] == "/v1/rfq"]
+    assert len([c for c in state["calls"] if c[0] == "/v2/orders"]) == 1
+    assert not [c for c in state["calls"] if c[0] == "/v2/rfq"]
 
 
-async def test_rfq_fallback_and_binding(engine):
+async def test_v2_rfq_is_priced_in_one_request(engine):
     sdk, state = engine
-    state["no_quote"] = True
     state["pending_quote"] = True
-    result = await sdk.trade(state["owner"], 0, "buy", "0.001", "63680.96", "1", AGENT)
-    assert result["order"]["status"] == "filled"
-    assert state["quote_reads"] == 1
-    assert state["orders"][-1]["kind"] == {"type": "rfq", "rfq_id": 50}
+    result = await sdk.request_quote(state["owner"], 0, "0.001", AGENT)
+    assert result["id"] == "50"
+    assert result["bid"] == "63674.59"
+    assert state["quote_reads"] == 0
+    assert len([c for c in state["calls"] if c[0] == "/v2/rfq"]) == 1
 
 
 async def test_bad_quote_owner_is_refused_before_order(engine):
@@ -341,24 +342,23 @@ async def test_bad_quote_owner_is_refused_before_order(engine):
     assert not state["orders"]
 
 
-async def test_quote_trade_preserves_entry_when_exit_submission_is_lost(engine):
+async def test_protected_trade_lost_answer_is_unknown_and_never_replayed(engine):
     sdk, state = engine
-    state["raw"]["/v1/markets"][0]["levels"] = []
     state["fail_exit_batch"] = True
-    result = await sdk.trade(
-        state["owner"],
-        0,
-        "buy",
-        "0.001",
-        "63680.96",
-        "1",
-        AGENT,
-        take_profit_price="70000",
-        stop_loss_price="60000",
-    )
-    assert result["order"]["status"] == "filled"
-    assert result["tp_sl"]["take_profit"]["status"] == "failed"
-    assert len([c for c in state["calls"] if c[0] == "/v1/orders"]) == 1
+    with pytest.raises(ReadError):
+        await sdk.trade(
+            state["owner"],
+            0,
+            "buy",
+            "0.001",
+            "63680.96",
+            "1",
+            AGENT,
+            take_profit_price="70000",
+            stop_loss_price="60000",
+        )
+    assert len([c for c in state["calls"] if c[0] == "/v2/batch"]) == 1
+    assert not [c for c in state["calls"] if c[0] in ("/v2/orders", "/v2/rfq")]
 
 
 async def test_cancel_margin_and_leverage_signing(engine):
@@ -366,8 +366,8 @@ async def test_cancel_margin_and_leverage_signing(engine):
     await sdk.cancel_order(state["owner"], "3", AGENT)
     await sdk.adjust_margin(state["owner"], 0, "1", "remove", AGENT)
     await sdk.set_leverage(state["owner"], 0, "3.33", AGENT)
-    margin = next(body for path, body in state["calls"] if path == "/v1/margin")
-    leverage = next(body for path, body in state["calls"] if path == "/v1/leverage")
+    margin = next(body for path, body in state["calls"] if path == "/v2/margin")
+    leverage = next(body for path, body in state["calls"] if path == "/v2/leverage")
     assert margin["delta"] == -1000000 and leverage["leverage_x100"] == 333
     assert leverage["nonce"] > margin["nonce"]
 
@@ -378,7 +378,7 @@ async def test_cancel_all_batches_at_protocol_limit(engine):
     assert len(result["outcomes"]) == 65
     assert all(v["status"] == "cancelled" for v in result["outcomes"])
     assert [
-        len(body["actions"]) for path, body in state["calls"] if path == "/v1/batch"
+        len(body["actions"]) for path, body in state["calls"] if path == "/v2/batch"
     ] == [64, 1]
 
 
@@ -455,7 +455,7 @@ async def test_set_and_move_exit_preserve_reduce_only_protection(engine):
     assert result["take_profit"]["status"] == "resting"
     moved = await sdk.move_tp_sl(state["owner"], "4", "70000", AGENT)
     assert moved["status"] == "moved"
-    last = next(body for path, body in reversed(state["calls"]) if path == "/v1/batch")
+    last = next(body for path, body in reversed(state["calls"]) if path == "/v2/batch")
     assert len(last["actions"]) == 3
     assert last["actions"][1]["stop_if_refused"]
     assert "cancel" in last["actions"][2]["action"]

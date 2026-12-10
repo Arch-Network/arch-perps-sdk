@@ -19,6 +19,35 @@ def decode(value):
         if set(value) == {"$bigint"}:
             return int(value["$bigint"])
         value = {snake(k): decode(v) for k, v in value.items()}
+        if "_steps" in value:
+            steps = value["_steps"]
+            units = math.market_units(math.lots_per_unit_of(value["lot_size"]), 6)
+
+            def price_at(side, size):
+                return next(
+                    (
+                        step["ask" if side == "buy" else "bid"]
+                        for step in steps
+                        if math.ratio(size) <= math.ratio(step["max_size"])
+                    ),
+                    None,
+                )
+
+            def bounds(side, low, high):
+                a, b = price_at(side, math.size_of_lots(low, units)), price_at(
+                    side, math.size_of_lots(high, units)
+                )
+                if a is None or b is None:
+                    return None
+                return (
+                    {"low": a, "high": b}
+                    if math.ratio(a) <= math.ratio(b)
+                    else {"low": b, "high": a}
+                )
+
+            return math.OrderPrices(
+                value["max_size"], value["midpoint"], price_at, bounds
+            )
         if set(value) == {"lots_per_unit", "decimals", "size_decimals"}:
             return math.MarketUnits(**value)
     return value

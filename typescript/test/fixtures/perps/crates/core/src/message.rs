@@ -78,53 +78,6 @@ pub trait Signable: BorshSerialize {
     }
 }
 
-/// One size tier of a quote: the maker buys at `bid` and sells at `ask` any
-/// single clip of up to `max_lots`.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize,
-)]
-pub struct QuoteLevel {
-    pub max_lots: u64,
-    pub bid: u64,
-    pub ask: u64,
-}
-
-/// The maker's two-sided price for a market. While it is live the engine
-/// fills takers at it without asking the maker again; a price a taker was
-/// handed earlier is checked against the latest one, which is the maker's
-/// last look.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-pub struct Quote {
-    pub market: u16,
-    /// Rises with every quote for a market. A newer quote replaces the older.
-    pub seq: u64,
-    /// Zero for a standing quote. Otherwise the request this answers, with a
-    /// single level sized for it.
-    pub rfq_id: u64,
-    /// When a standing quote runs out. On an answer to a request, when its
-    /// price does, if that is sooner than the request's own time to be
-    /// taken; zero for an answer that names none.
-    pub expires_at_ms: u64,
-    /// Tiers in ascending `max_lots`; a larger tier is never priced better.
-    pub levels: Vec<QuoteLevel>,
-}
-
-impl Signable for Quote {
-    const TAG: &'static str = "arch-perps/quote/v1";
-}
-
-/// The maker's quotes for many markets under one signature, so a maker of
-/// every market signs once a pass and not once a market. Each is judged as
-/// one sent alone is.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-pub struct QuoteList {
-    pub quotes: Vec<Quote>,
-}
-
-impl Signable for QuoteList {
-    const TAG: &'static str = "arch-perps/quotes/v1";
-}
-
 /// A taker asking for a price for a size, without saying which way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 pub struct RfqRequest {
@@ -181,14 +134,28 @@ pub struct Order {
     /// whose bytes end before this field.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub slippage_margin: u64,
+    /// The builder paid a fee on each fill of this order: a frontend or a
+    /// program the owner approved (`ApproveBuilderFee`). With no slippage
+    /// margin either, the order signs as v1, whose bytes end before both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder: Option<BuilderFee>,
+}
+
+/// What an order pays its builder: `fee_ppm` of each fill's value.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize,
+)]
+pub struct BuilderFee {
+    pub builder: Key,
+    pub fee_ppm: u32,
 }
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// The tag of an order with no `slippage_margin`, signed over the bytes
-/// before it.
+/// The tag of an order with no `slippage_margin` and no builder, signed over
+/// the bytes before them.
 pub const ORDER_V1_TAG: &str = "arch-perps/order/v1";
 
 impl Order {
@@ -207,9 +174,10 @@ impl Signable for Order {
 
     fn signing(&self) -> (&'static str, Vec<u8>) {
         let mut bytes = borsh::to_vec(self).unwrap_or_default();
-        if self.slippage_margin == 0 {
-            // `slippage_margin` is the last field, a u64.
-            bytes.truncate(bytes.len() - 8);
+        if self.slippage_margin == 0 && self.builder.is_none() {
+            // The last two fields: `slippage_margin`, a u64, and `builder`,
+            // here the one byte of `None`.
+            bytes.truncate(bytes.len() - 9);
             (ORDER_V1_TAG, bytes)
         } else {
             (Self::TAG, bytes)
@@ -229,8 +197,8 @@ pub struct OrderWithExits {
     pub stop_loss: u64,
 }
 
-/// The tag of an `OrderWithExits` whose order has no `slippage_margin`,
-/// signed over the order's v1 bytes.
+/// The tag of an `OrderWithExits` whose order is signed as v1, over that
+/// order's bytes.
 pub const ORDER_WITH_EXITS_V1_TAG: &str = "arch-perps/order-with-exits/v1";
 
 impl Signable for OrderWithExits {
@@ -303,6 +271,77 @@ pub struct Auth {
 
 impl Signable for Auth {
     const TAG: &'static str = "arch-perps/auth/v1";
+}
+
+/// The `valid_until_ms` of an API key that lapses only when its owner revokes
+/// it.
+pub const API_KEY_NEVER_LAPSES: u64 = 0;
+
+/// The owner lets `agent` sign for `account` until `valid_until_ms`, or until
+/// it is revoked at [`API_KEY_NEVER_LAPSES`], or moves the end of a key it
+/// already approved. Signed by the owner's wallet: see [`OwnerSigned`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+pub struct ApproveApiKey {
+    pub account: Key,
+    pub agent: Key,
+    pub valid_until_ms: u64,
+    /// When this approval can no longer be submitted.
+    pub expires_at_ms: u64,
+    /// Above every nonce the account has approved or revoked a key with.
+    pub nonce: u64,
+}
+
+impl Signable for ApproveApiKey {
+    const TAG: &'static str = "arch-perps/api-key-approve/v1";
+}
+
+/// The owner withdraws a key it approved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+pub struct RevokeApiKey {
+    pub account: Key,
+    pub agent: Key,
+    pub expires_at_ms: u64,
+    pub nonce: u64,
+}
+
+impl Signable for RevokeApiKey {
+    const TAG: &'static str = "arch-perps/api-key-revoke/v1";
+}
+
+/// The owner lets `builder` charge up to `max_fee_ppm` of each fill's value
+/// on the orders that name it, or changes that most; zero withdraws the
+/// approval. Signed by the owner's wallet: see [`OwnerSigned`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+pub struct ApproveBuilderFee {
+    pub account: Key,
+    pub builder: Key,
+    pub max_fee_ppm: u32,
+    /// When this approval can no longer be submitted.
+    pub expires_at_ms: u64,
+    /// One more than the nonce of the account's last builder approval.
+    pub nonce: u64,
+}
+
+impl Signable for ApproveBuilderFee {
+    const TAG: &'static str = "arch-perps/builder-fee-approve/v1";
+}
+
+/// A message the account's owner signs with its wallet. Wallets sign BIP-322
+/// over text, not a raw digest, so the owner signs [`challenge`]: the
+/// message's digest as 64 lowercase hex characters, the shape of an Arch
+/// transaction's hash, which every wallet that signs Arch transactions signs.
+/// `signature` is the BIP-322 "simple" proof for the account's P2TR address
+/// with no script tree; the server verifies it, the engine never sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerSigned<T> {
+    #[serde(flatten)]
+    pub body: T,
+    pub signature: Sig,
+}
+
+/// What the owner's wallet signs for `message`.
+pub fn challenge<T: Signable>(exchange: &Key, message: &T) -> String {
+    hex::encode(digest(exchange, message))
 }
 
 fn digest<T: Signable>(exchange: &Key, message: &T) -> [u8; 32] {
@@ -384,6 +423,7 @@ mod tests {
             nonce: 1,
             isolated_margin: 0,
             slippage_margin: 0,
+            builder: None,
         }
     }
 
@@ -418,60 +458,13 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_quotes_is_signed_whole_and_as_nothing_else() {
-        let maker = keypair(1);
-        let exchange = Key([9; 32]);
-        let quote = |market| Quote {
-            market,
-            seq: 7,
-            rfq_id: 0,
-            expires_at_ms: 9,
-            levels: vec![QuoteLevel {
-                max_lots: 1,
-                bid: 99,
-                ask: 101,
-            }],
-        };
-        let list = QuoteList {
-            quotes: vec![quote(0), quote(1)],
-        };
-        let signed = Signed::new(&exchange, list, &maker);
-        assert!(signed.verify(&exchange));
-
-        // A quote changed, one dropped, or their order.
-        let mut changed = signed.clone();
-        changed.body.quotes[1].levels[0].ask = 100;
-        assert!(!changed.verify(&exchange));
-        let mut shorter = signed.clone();
-        shorter.body.quotes.pop();
-        assert!(!shorter.verify(&exchange));
-        let mut swapped = signed.clone();
-        swapped.body.quotes.swap(0, 1);
-        assert!(!swapped.verify(&exchange));
-
-        // A list of one is not that quote signed alone, nor the other way.
-        let alone = Signed::new(&exchange, quote(0), &maker);
-        let of_one = QuoteList {
-            quotes: vec![quote(0)],
-        };
-        assert!(!verify(&exchange, &of_one, &alone.signer, &alone.signature));
-        let listed = Signed::new(&exchange, of_one, &maker);
-        assert!(!verify(
-            &exchange,
-            &quote(0),
-            &listed.signer,
-            &listed.signature
-        ));
-    }
-
-    #[test]
     fn an_order_with_no_slippage_margin_is_signed_as_v1() {
         let alice = keypair(1);
         let exchange = Key([9; 32]);
         let v1 = order(Key::of(&alice));
         let (tag, bytes) = v1.signing();
         assert_eq!(tag, ORDER_V1_TAG);
-        assert_eq!(bytes.len() + 8, borsh::to_vec(&v1).unwrap().len());
+        assert_eq!(bytes.len() + 9, borsh::to_vec(&v1).unwrap().len());
         let json = serde_json::to_value(Signed::new(&exchange, v1.clone(), &alice)).unwrap();
         assert!(json.get("slippage_margin").is_none());
 
@@ -499,10 +492,56 @@ mod tests {
         };
         assert_eq!(exits(v1.clone()).signing().0, ORDER_WITH_EXITS_V1_TAG);
         assert_eq!(
-            exits(v1).signing().1.len() + 8,
+            exits(v1).signing().1.len() + 9,
             borsh::to_vec(&exits(order(Key::of(&alice)))).unwrap().len()
         );
         assert_eq!(exits(raised.body).signing().0, OrderWithExits::TAG);
+    }
+
+    #[test]
+    fn an_order_with_a_builder_is_signed_as_v2_over_every_byte() {
+        let alice = keypair(1);
+        let exchange = Key([9; 32]);
+        let builder = BuilderFee {
+            builder: Key([5; 32]),
+            fee_ppm: 500,
+        };
+        for slippage_margin in [0, 10] {
+            let v2 = Order {
+                isolated_margin: 100,
+                slippage_margin,
+                builder: Some(builder),
+                ..order(Key::of(&alice))
+            };
+            assert_eq!(v2.signing(), (Order::TAG, borsh::to_vec(&v2).unwrap()));
+            let signed = Signed::new(&exchange, v2, &alice);
+            assert!(signed.verify(&exchange));
+            for changed in [
+                None,
+                Some(BuilderFee {
+                    fee_ppm: 501,
+                    ..builder
+                }),
+                Some(BuilderFee {
+                    builder: Key([6; 32]),
+                    ..builder
+                }),
+            ] {
+                let mut moved = signed.clone();
+                moved.body.builder = changed;
+                assert!(!moved.verify(&exchange));
+            }
+            let json = serde_json::to_value(&signed).unwrap();
+            assert_eq!(json["builder"]["fee_ppm"], 500);
+            let back: Signed<Order> = serde_json::from_value(json).unwrap();
+            assert_eq!(back, signed);
+            let exits = OrderWithExits {
+                order: signed.body,
+                take_profit: 1,
+                stop_loss: 0,
+            };
+            assert_eq!(exits.signing().0, OrderWithExits::TAG);
+        }
     }
 
     #[test]

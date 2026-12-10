@@ -1,8 +1,8 @@
 import { SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID } from "../chain/ata.js";
 import { encodeI64LE, encodeU64LE } from "../chain/borsh.js";
 import type { AccountMeta, Instruction } from "../chain/compile.js";
-import { CANCEL_WITHDRAW_TAG, CREATE_ACCOUNT_TAG, DEPOSIT_TAG, EXECUTE_WITHDRAW_TAG, REGISTER_AGENT_TAG, REQUEST_WITHDRAW_TAG, REVOKE_AGENT_TAG, SET_AGENT_TAG, WITHDRAW_TAG } from "./constants.js";
-import { accountAddress, agentRegistryAddress, authorityAddress, vaultAddress } from "./pda.js";
+import { CANCEL_WITHDRAW_TAG, CREATE_ACCOUNT_TAG, DEPOSIT_TAG, EXECUTE_WITHDRAW_TAG, REQUEST_WITHDRAW_TAG, SET_AGENT_TAG, WITHDRAW_TAG } from "./constants.js";
+import { accountAddress, authorityAddress, vaultAddress } from "./pda.js";
 
 // The user-path instructions of the perps program: data is the Borsh `PerpsInstruction`, one tag byte then the fields
 // (`perps/program/src/instruction.rs:8-43`), and the accounts are in the order `perps/program/src/builders.rs` builds
@@ -34,16 +34,6 @@ export function createAccountInstruction(keys: PerpsKeys, params: { readonly pay
 /** `SetAgent { agent, expires_at }` (`builders.rs:129-143`): `expiresAt` is Unix seconds. */
 export function setAgentInstruction(keys: PerpsKeys, params: { readonly owner: Uint8Array; readonly agent: Uint8Array; readonly expiresAt: bigint }): Instruction {
   return instruction(keys, [signer(params.owner), ro(keys.exchange), rw(accountOf(keys, params.owner))], SET_AGENT_TAG, params.agent, encodeI64LE(params.expiresAt));
-}
-
-/** `RegisterAgent` (`perps/program/src/builders.rs:152-168`): the owner pays for lazy creation. */
-export function registerAgentInstruction(keys: PerpsKeys, params: { readonly owner: Uint8Array; readonly agent: Uint8Array; readonly expiresAt: bigint }): Instruction {
-  return instruction(keys, [signer(params.owner, true), ro(keys.exchange), ro(accountOf(keys, params.owner)), rw(agentRegistryAddress(keys.programId, keys.exchange, params.owner)), ro(SYSTEM_PROGRAM_ID)], REGISTER_AGENT_TAG, params.agent, encodeI64LE(params.expiresAt));
-}
-
-/** `RevokeAgent` (`perps/program/src/builders.rs:170-183`): also clears a matching legacy grant. */
-export function revokeAgentInstruction(keys: PerpsKeys, params: { readonly owner: Uint8Array; readonly agent: Uint8Array }): Instruction {
-  return instruction(keys, [signer(params.owner), ro(keys.exchange), rw(accountOf(keys, params.owner)), rw(agentRegistryAddress(keys.programId, keys.exchange, params.owner))], REVOKE_AGENT_TAG, params.agent);
 }
 
 /** `Deposit { amount }` (`builders.rs:146-164`): `depositor` is the token authority of `source`, `owner` is credited. */

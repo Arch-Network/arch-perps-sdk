@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 
+import re
+
 from datetime import datetime, timezone, timedelta
 from fractions import Fraction
 from typing import Any, Mapping
@@ -115,15 +117,12 @@ def market(wire: Mapping, asset: dict, now: int) -> dict:
     wire = row(wire)
     u = units(wire, asset["decimals"])
     index, mark = n(wire, "index_price"), n(wire, "mark_price")
-    levels = rows(wire.get("levels"), 16, "levels")
-    converted = [
-        {
-            "max_size": size_of_lots(n(level, "max_lots"), u),
-            "bid": price_of_atoms(n(level, "bid"), u),
-            "ask": price_of_atoms(n(level, "ask"), u),
-        }
-        for level in levels
-    ]
+    if "bid" not in wire or "ask" not in wire:
+        raise malformed("bid/ask", "is absent")
+    bid = None if wire["bid"] is None else n(wire, "bid")
+    ask = None if wire["ask"] is None else n(wire, "ask")
+    if (bid is None) != (ask is None) or (bid is not None and not 0 < bid < ask):
+        raise malformed("bid/ask", "is not a two-sided price or two nulls")
     rate = n(wire, "funding_rate_ppm_per_hour", True)
     initial, maintenance = n(wire, "initial_margin_ppm"), n(
         wire, "maintenance_margin_ppm"
@@ -152,9 +151,8 @@ def market(wire: Mapping, asset: dict, now: int) -> dict:
         "index_price": price_of_atoms(index, u),
         "mark_price": price_of_atoms(mark, u),
         "mark_at": timestamp(n(wire, "mark_at_ms")),
-        "bid": converted[0]["bid"] if converted else None,
-        "ask": converted[0]["ask"] if converted else None,
-        "tiers": converted,
+        "bid": None if bid is None else price_of_atoms(bid, u),
+        "ask": None if ask is None else price_of_atoms(ask, u),
         "funding_rate_percent_per_hour": scaled(rate, 4),
         "funding_rate_percent_per8_hours": scaled(rate * 8, 4),
         "funding_rate_percent_per_year": scaled(rate * 8760, 4),
@@ -251,7 +249,20 @@ def fill(value: Mapping, markets: Mapping) -> dict:
                 )
             )
         )
+        builder_fee = (
+            0
+            if raw_outcome.get("builder_fee") is None
+            else n(raw_outcome, "builder_fee")
+        )
+        builder = None if builder_fee == 0 else view_key(raw_outcome, "builder")
+        if builder is None and raw_outcome.get("builder") is not None:
+            raise malformed("builder", "is stated with no builder fee")
         outcome = {
+            **(
+                {"builder_fee": money_of_atoms(builder_fee, u), "builder": builder}
+                if builder is not None
+                else {}
+            ),
             "action": action,
             "before": (
                 None
@@ -486,3 +497,163 @@ def agent_authorized(account, public_key: str | None) -> bool:
         and not agent["expired"]
         and agent["public_key"] == public_key
     )
+
+
+def view_integer(value, field, *, signed=False, wide=False):
+    raw = row(value).get(field)
+    pattern = r"(?:0|-?[1-9]\d*)" if signed else r"(?:0|[1-9]\d*)"
+    limit = 2**127 - 1 if wide else 2**63 - 1 if signed else 2**64 - 1
+    lower = -(2**63) if signed else 0
+    if (
+        not isinstance(raw, str)
+        or len(raw) > (39 if wide else 20)
+        or not re.fullmatch(pattern, raw)
+        or not lower <= int(raw) <= limit
+    ):
+        raise malformed(field, "is not canonical integer text in range")
+    return int(raw)
+
+
+def view_key(value, field):
+    raw = row(value).get(field)
+    if (
+        not isinstance(raw, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", raw)
+        or not any(bytes.fromhex(raw))
+    ):
+        raise malformed(field, "is not a canonical public key")
+    return raw
+
+
+def api_keys(value, owner):
+    value = row(value)
+    if view_key(value, "account") != owner:
+        raise malformed("account", "names another owner")
+    maximum = n(value, "max_keys")
+    if not 1 <= maximum <= 64:
+        raise malformed("max_keys")
+    keys = []
+    seen = set()
+    for item in rows(value.get("keys"), maximum, "keys"):
+        public = view_key(item, "public_key")
+        if public in seen:
+            raise malformed("keys", "lists a key twice")
+        seen.add(public)
+        if "valid_until_ms" not in item:
+            raise malformed("valid_until_ms")
+        end = (
+            None
+            if item["valid_until_ms"] is None
+            else view_integer(item, "valid_until_ms")
+        )
+        if end == 2**64 - 1:
+            end = None
+        keys.append(
+            {
+                "public_key": public,
+                "valid_until": None if end is None else timestamp(end),
+                "approved_at": timestamp(view_integer(item, "approved_at_ms")),
+                "expired": flag(item, "expired"),
+            }
+        )
+    if "browser" not in value:
+        raise malformed("browser")
+    slot = value["browser"]
+    browser = (
+        None
+        if slot is None
+        else {
+            "public_key": view_key(slot, "public_key"),
+            "expires_at": timestamp(
+                view_integer(slot, "expires_at", signed=True) * 1000
+            ),
+            "expired": flag(slot, "expired"),
+        }
+    )
+    view_integer(value, "nonce")
+    return {
+        "owner": owner,
+        "keys": keys,
+        "browser": browser,
+        "max_keys": maximum,
+        "checked_at": timestamp(view_integer(value, "checked_at_ms")),
+    }
+
+
+def builders(value, owner):
+    value = row(value)
+    if view_key(value, "account") != owner:
+        raise malformed("account", "names another owner")
+    maximum = n(value, "max_builders")
+    fee = n(value, "max_fee_ppm")
+    if not 1 <= maximum <= 64 or fee > 1000:
+        raise malformed("max_builders/max_fee_ppm")
+    result = []
+    seen = set()
+    for item in rows(value.get("builders"), maximum, "builders"):
+        builder = view_key(item, "builder")
+        approved = n(item, "max_fee_ppm")
+        if builder in seen or not 1 <= approved <= 1000:
+            raise malformed("builders")
+        seen.add(builder)
+        result.append(
+            {
+                "builder": builder,
+                "max_fee_ppm": approved,
+                "approved_at": timestamp(view_integer(item, "approved_at_ms")),
+            }
+        )
+    view_integer(value, "nonce")
+    return {
+        "owner": owner,
+        "builders": result,
+        "max_builders": maximum,
+        "max_fee_ppm": fee,
+        "checked_at": timestamp(view_integer(value, "checked_at_ms")),
+    }
+
+
+def builder_earnings(value, owner, asset):
+    value = row(value)
+    if view_key(value, "builder") != owner:
+        raise malformed("builder", "names another account")
+    kept = n(value, "days_kept")
+    if not 1 <= kept <= 366:
+        raise malformed("days_kept")
+    total = view_integer(value, "total", wide=True)
+    fills = view_integer(value, "fills")
+    checked = view_integer(value, "checked_at_ms")
+    periods = []
+    previous = -1
+    for item in rows(value.get("days"), kept, "days"):
+        start = view_integer(item, "start_ms")
+        fees = view_integer(item, "fees", wide=True)
+        count = view_integer(item, "fills")
+        if start % 86400000 or start <= previous or fees == 0 or count == 0:
+            raise malformed("days")
+        previous = start
+        periods.append((start, fees, count))
+    if (total == 0) != (fills == 0) or (total == 0) != (not periods):
+        raise malformed("total")
+    if periods and (
+        periods[-1][0] > checked or periods[-1][0] - periods[0][0] >= kept * 86400000
+    ):
+        raise malformed("days")
+    if sum(p[1] for p in periods) > total or sum(p[2] for p in periods) > fills:
+        raise malformed("total")
+    return {
+        "builder": owner,
+        "currency": dict(asset),
+        "total": scaled(total, asset["decimals"]),
+        "fills": str(fills),
+        "days": [
+            {
+                "start": timestamp(start),
+                "fees": scaled(fees, asset["decimals"]),
+                "fills": str(count),
+            }
+            for start, fees, count in periods
+        ],
+        "days_kept": kept,
+        "checked_at": timestamp(checked),
+    }

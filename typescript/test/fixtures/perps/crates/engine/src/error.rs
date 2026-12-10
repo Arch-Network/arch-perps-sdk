@@ -40,9 +40,7 @@ pub enum Reject {
     UnknownRfq,
     #[error("the order does not match the request for quote")]
     RfqMismatch,
-    #[error("the maker has not priced the request for quote yet")]
-    RfqNotPriced,
-    #[error("the maker has no live quote for this size")]
+    #[error("the maker gives no price for this size now")]
     NoQuote,
     #[error("the price is beyond the order's limit")]
     PriceLimit,
@@ -62,12 +60,6 @@ pub enum Reject {
     MakerCapacity,
     #[error("the market's price is stale")]
     StaleMark,
-    #[error("the quote is malformed")]
-    BadQuote,
-    #[error("the quote is older than the one in force")]
-    StaleQuote,
-    #[error("the quote is too far from the index price")]
-    QuoteOutOfBand,
     #[error("the amount is more than the account can withdraw now")]
     InsufficientFunds,
     #[error("a withdrawal is already in flight")]
@@ -82,6 +74,20 @@ pub enum Reject {
     PositionChanged,
     #[error("the market's lot or mark is no longer what the batch was built for")]
     MarketChanged,
+    #[error("the account has as many live API keys as it may; revoke one first")]
+    ApiKeysFull,
+    #[error("an API key must be a key other than the account's own")]
+    BadApiKey,
+    #[error("a builder must be an account the engine holds, other than the account and the exchange's own")]
+    BadBuilder,
+    #[error("the builder holds less than a builder must")]
+    BuilderBelowMinimum,
+    #[error("the account has approved as many builders as it may; withdraw one first")]
+    BuildersFull,
+    #[error("the builder fee is above what the exchange allows")]
+    BuilderFeeTooHigh,
+    #[error("the owner has not approved this builder for this fee")]
+    BuilderNotApproved,
 }
 
 impl Reject {
@@ -113,5 +119,9 @@ mod tests {
         assert_eq!(Reject::AccountsFull.label(), "accounts_full");
         assert_eq!(Reject::RfqsFull.label(), "rfqs_full");
         assert_eq!(Reject::TooManyRfqs.label(), "too_many_rfqs");
+        assert_eq!(Reject::ApiKeysFull.label(), "api_keys_full");
+        assert_eq!(Reject::BadApiKey.label(), "bad_api_key");
+        assert_eq!(Reject::BuilderFeeTooHigh.label(), "builder_fee_too_high");
+        assert_eq!(Reject::BuilderNotApproved.label(), "builder_not_approved");
     }
 }

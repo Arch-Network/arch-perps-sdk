@@ -166,21 +166,6 @@
         "code": 64,
         "name": "SettleAccountOrder",
         "message": "settle_account_order"
-      },
-      "70": {
-        "code": 70,
-        "name": "AgentInvalid",
-        "message": "agent_invalid"
-      },
-      "71": {
-        "code": 71,
-        "name": "AgentExpiryInvalid",
-        "message": "agent_expiry_invalid"
-      },
-      "72": {
-        "code": 72,
-        "name": "AgentRegistryFull",
-        "message": "agent_registry_full"
       }
     }
   },

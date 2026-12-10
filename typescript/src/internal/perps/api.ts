@@ -3,9 +3,9 @@ import { toWireTransaction, type RuntimeTransaction } from "../chain/wire.js";
 import { httpAnswer, REQUEST_TIMEOUT_MS, type HttpAnswer } from "../transport/http-answer.js";
 import type { Fetch, ReadOptions, UpstreamOptions } from "../transport/http.js";
 import { ReadError } from "../transport/read-error.js";
-import { ACCOUNT_FILLS_MAX, CANDLES_LIMIT_MAX, FUNDING_LIMIT_MAX, FUNDING_PAYMENTS_MAX, MARKET_TRADES_LIMIT_MAX, MARKETS_MAX, OPEN_ORDERS_MAX, ORDER_EXITS_MAX, ORDER_FILLS_MAX, ORDER_HISTORY_MAX, QUOTE_LEVELS_MAX, WITHDRAW_TIMEOUT_MS, MAX_AGENTS } from "./constants.js";
+import { ACCOUNT_FILLS_MAX, API_KEYS_LIST_MAX, BUILDER_FEE_MAX_PPM, BUILDERS_LIST_MAX, CANDLES_LIMIT_MAX, FUNDING_LIMIT_MAX, FUNDING_PAYMENTS_MAX, MARKET_TRADES_LIMIT_MAX, MARKETS_MAX, OPEN_ORDERS_MAX, ORDER_EXITS_MAX, ORDER_FILLS_MAX, ORDER_HISTORY_MAX, WITHDRAW_TIMEOUT_MS } from "./constants.js";
 import { malformed, perpsFailure, perpsStatusFailure, perpsWithdrawFailure } from "./errors.js";
-import type { Signed, WireAdjustMargin, WireCancel, WireOrder, WireOrderWithExits, WireRfqRequest, WireSetLeverage } from "./message.js";
+import type { OwnerSigned, Signed, WireAdjustMargin, WireApproveApiKey, WireApproveBuilderFee, WireCancel, WireOrder, WireOrderWithExits, WireRevokeApiKey, WireRfqRequest, WireSetLeverage } from "./message.js";
 import { PERPS_TRADING_SPAN_BUCKETS } from "./trading-summary.js";
 import type { PerpsCandleInterval, PerpsSide } from "./core-types.js";
 
@@ -18,29 +18,12 @@ import type { PerpsCandleInterval, PerpsSide } from "./core-types.js";
 const REASON_LIMIT = 240;
 const HEX_64 = /^[0-9a-f]{64}$/;
 
-export interface WireAgents {
-  readonly account: string;
-  readonly agents: readonly { readonly publicKey: string; readonly legacy: { readonly expiresAt: bigint; readonly expired: boolean } | null; readonly additional: { readonly expiresAt: bigint; readonly expired: boolean } | null; readonly authorized: boolean }[];
-  readonly observation: { readonly before: bigint; readonly after: bigint; readonly atMs: bigint } | null;
-  readonly checkedAtMs: bigint;
-  readonly ready: boolean;
-  readonly legacyObserved: boolean;
-  readonly registry: "unobserved" | "absent" | "present";
-  readonly conflictHeight: bigint | null;
-}
-
 export interface WireInfo {
   readonly exchange: string;
   readonly program: string;
   readonly mint: string;
   readonly operator: string;
   readonly collateralDecimals: number;
-}
-
-export interface WireLevel {
-  readonly maxLots: bigint;
-  readonly bid: bigint;
-  readonly ask: bigint;
 }
 
 export interface WireMarket {
@@ -50,7 +33,9 @@ export interface WireMarket {
   readonly indexPrice: bigint;
   readonly markPrice: bigint;
   readonly markAtMs: number;
-  readonly levels: readonly WireLevel[];
+  /** The price of $1,000 of it (`MarketView::bid`, `ask`); both `null` while the engine prices none. */
+  readonly bid: bigint | null;
+  readonly ask: bigint | null;
   readonly fundingRatePpmPerHour: bigint;
   readonly longLots: bigint;
   readonly shortLots: bigint;
@@ -187,6 +172,10 @@ export interface WireFillOutcome {
   readonly closedPnl: bigint;
   /** The taker fee, or a liquidation's fee. */
   readonly fee: bigint;
+  /** What the fill paid the builder its order named, beside `fee`; zero for none. */
+  readonly builderFee: bigint;
+  /** The builder `builderFee` went to; `null` where it is zero. */
+  readonly builder: string | null;
   /** Funding paid to the position before the fill since it was opened, up to the fill; negative when it paid. */
   readonly funding: bigint;
   /** The fill that opened the position before it; `null` from flat, and for a position opened before the engine kept it. */
@@ -262,10 +251,8 @@ export interface WireRfq {
   readonly account: string;
   readonly market: number;
   readonly lots: bigint;
-  /** Both `null` until the maker has priced the request. */
-  readonly bid: bigint | null;
-  readonly ask: bigint | null;
-  readonly priced: boolean;
+  readonly bid: bigint;
+  readonly ask: bigint;
   readonly expiresAtMs: number;
 }
 
@@ -307,7 +294,7 @@ export interface WireTape {
 export type WireOrderOutcome = ({ readonly status: "filled"; readonly fills: readonly WireFill[] } | { readonly status: "resting"; readonly orderId: bigint }) & { readonly account: WireAccount | null };
 
 /**
- * One action of `POST /v1/batch` (`perps/crates/engine/src/actions.rs` `TakerAction`): each signed as it would be alone,
+ * One action of `POST /v2/batch` (`perps/crates/engine/src/actions.rs` `TakerAction`): each signed as it would be alone,
  * or an unsigned check, refused `position_changed` or `market_changed`: that the account holds `lots` in `market`
  * (negative for a short), or that `market` is counted in `lots_per_unit` lots a unit with its mark strictly between the
  * bounds given.
@@ -333,9 +320,65 @@ export interface WireBatchAnswer {
   readonly account: WireAccount | null;
 }
 
+/**
+ * `ApiKeysView` (`perps/crates/engine/src/view.rs`): the keys the account's owner approved on the engine, each to its
+ * end, the browser's trading key the chain holds beside them, the last nonce a change was signed with and the cap.
+ * Every u64 is a decimal string.
+ */
+export interface WireApiKeys {
+  readonly account: string;
+  readonly keys: readonly WireApiKey[];
+  readonly browser: WireBrowserKey | null;
+  readonly nonce: bigint;
+  readonly maxKeys: number;
+  readonly checkedAtMs: bigint;
+}
+
+export interface WireApiKey {
+  readonly publicKey: string;
+  /** `null` for a key that lapses only when it is revoked. */
+  readonly validUntilMs: bigint | null;
+  readonly approvedAtMs: bigint;
+  readonly expired: boolean;
+}
+
+/** The on-chain `SetAgent` key: its end in unix seconds, as the program stores it. */
+export interface WireBrowserKey {
+  readonly publicKey: string;
+  readonly expiresAt: bigint;
+  readonly expired: boolean;
+}
+
+/**
+ * `BuilderEarningsView` (`perps/crates/engine/src/view.rs`): what the orders that named an account as their builder
+ * have paid it, in collateral atoms, in all and by UTC day, the last `daysKept` days before the latest.
+ */
+export interface WireBuilderEarnings {
+  readonly builder: string;
+  readonly total: bigint;
+  readonly fills: bigint;
+  readonly days: readonly { readonly startMs: bigint; readonly fees: bigint; readonly fills: bigint }[];
+  readonly daysKept: number;
+  readonly checkedAtMs: bigint;
+}
+
+/**
+ * `BuildersView` (`perps/crates/engine/src/view.rs`): the builders the account's owner approved a fee for, the last
+ * nonce an approval was signed with, and the engine's caps. Every u64 is a decimal string.
+ */
+export interface WireBuilders {
+  readonly account: string;
+  readonly builders: readonly { readonly builder: string; readonly maxFeePpm: number; readonly approvedAtMs: bigint }[];
+  readonly nonce: bigint;
+  readonly maxBuilders: number;
+  readonly maxFeePpm: number;
+  readonly checkedAtMs: bigint;
+}
+
 export interface PerpsApi {
   info(options: ReadOptions): Promise<WireInfo>;
   markets(options: ReadOptions): Promise<readonly WireMarket[]>;
+  makerQuotes(market: number, options: ReadOptions): Promise<WireMakerQuotes>;
   /** Oldest first: the latest `limit`, the last still forming, or the latest `limit` that start before `beforeMs`. `limit` absent is the engine's 300. */
   candles(market: number, interval: PerpsCandleInterval, page: { readonly limit: number | undefined; readonly beforeMs: number | undefined }, options: ReadOptions): Promise<readonly WireCandle[]>;
   /** Oldest first: the latest `limit`, the last still open. `limit` absent is the engine's 288, a day. */
@@ -344,7 +387,6 @@ export interface PerpsApi {
   trades(market: number, limit: number | undefined, options: ReadOptions): Promise<WireTape>;
   /** The account reads take the owner's key, 64 hex characters, and no signature: anyone may read an account. */
   account(account: string, options: ReadOptions): Promise<WireAccount>;
-  agents(account: string, options: ReadOptions): Promise<WireAgents>;
   /** Newest first. */
   fills(account: string, options: ReadOptions): Promise<readonly WireFill[]>;
   /** The last placed first. */
@@ -354,15 +396,26 @@ export interface PerpsApi {
   /** `account`: the owner's key, 64 hex characters. */
   accountStats(account: string, options: ReadOptions): Promise<WireAccountStats>;
   requestQuote(request: Signed<WireRfqRequest>, options: ReadOptions): Promise<WireRfq>;
-  quote(id: bigint, options: ReadOptions): Promise<WireRfq>;
+  /** `POST /v2/orders` for an order with a builder, which the deprecated v1 routes refuse; `POST /v2/orders` otherwise. */
   order(order: Signed<WireOrder>, options: ReadOptions): Promise<WireOrderOutcome>;
   /** Each answers the account after it (`null` from an engine before it sent one). */
   cancel(cancel: Signed<WireCancel>, options: ReadOptions): Promise<WireAccount | null>;
   adjustMargin(adjust: Signed<WireAdjustMargin>, options: ReadOptions): Promise<WireAccount | null>;
   setLeverage(set: Signed<WireSetLeverage>, options: ReadOptions): Promise<WireAccount | null>;
-  /** `POST /v1/batch`: one account's actions under one lock. */
+  /** `GET /v2/api-keys`: unsigned, as every account read is. */
+  apiKeys(account: string, options: ReadOptions): Promise<WireApiKeys>;
+  /** `POST /v2/api-keys/approve` and `/revoke`, signed by the owner's wallet; each answers the keys after the change. */
+  approveApiKey(approve: OwnerSigned<WireApproveApiKey>, options: ReadOptions): Promise<WireApiKeys>;
+  revokeApiKey(revoke: OwnerSigned<WireRevokeApiKey>, options: ReadOptions): Promise<WireApiKeys>;
+  /** `POST /v2/batch`: one account's actions under one lock; `/v2/batch` where an order of it names a builder. */
   batch(batch: WireBatch, options: ReadOptions): Promise<WireBatchAnswer>;
-  /** `POST v1/withdraw` with the owner-signed transaction; resolves with the txid once the chain has processed it, rejects with a `TransactionError` carrying `outcome` and `serverCode`. */
+  /** `GET /v2/builders`: unsigned, as every account read is. */
+  builders(account: string, options: ReadOptions): Promise<WireBuilders>;
+  /** `GET /v2/builders/earnings`: unsigned, what the account has been paid as a builder. */
+  builderEarnings(builder: string, options: ReadOptions): Promise<WireBuilderEarnings>;
+  /** `POST /v2/builders/approve`, signed by the owner's wallet; answers the builders after the change. */
+  approveBuilderFee(approve: OwnerSigned<WireApproveBuilderFee>, options: ReadOptions): Promise<WireBuilders>;
+  /** `POST v2/withdraw` with the owner-signed transaction; resolves with the txid once the chain has processed it, rejects with a `TransactionError` carrying `outcome` and `serverCode`. */
   withdraw(transaction: RuntimeTransaction): Promise<string>;
 }
 
@@ -450,7 +503,52 @@ export interface WirePrice {
   readonly fundingRatePpmPerHour: bigint;
 }
 
-export const PRICES_STREAM = "v1/ws prices";
+export const PRICES_STREAM = "v2/ws prices";
+export const MAKER_QUOTES_STREAM = "v2/ws maker_quotes";
+
+export interface WireMakerQuotes {
+  readonly market: number;
+  readonly asOfMs: number;
+  readonly ageMs: number;
+  readonly validForMs: number;
+  readonly lotsPerUnit: bigint;
+  readonly maxLots: bigint;
+  readonly model: import("./core-types.js").PerpsMakerQuotes["model"];
+}
+
+function parseMakerQuotes(route: string, message: Row): WireMakerQuotes {
+  const read = reader(route);
+  if (message["type"] !== "maker_quotes") throw read.bad("type", "is not maker_quotes");
+  if (message["version"] !== 2) throw read.bad("version", "is not supported");
+  const coefficients = message["model"] === null ? null : read.row(message["model"], "model");
+  const finite = (row: Row, field: string): number => {
+    const value = row[field];
+    if (typeof value !== "number" || !Number.isFinite(value)) throw read.bad(field, "is not a finite number");
+    return value;
+  };
+  const mid = coefficients === null ? 0 : finite(coefficients, "mid");
+  if (coefficients !== null && mid <= 0) throw read.bad("mid", "is not positive");
+  return {
+    market: read.market(message),
+    asOfMs: read.index(message, "at_ms"),
+    ageMs: read.index(message, "age_ms"),
+    validForMs: read.index(message, "valid_for_ms"),
+    lotsPerUnit: read.natural(message, "lots_per_unit"),
+    maxLots: read.natural(message, "max_lots"),
+    model: coefficients === null ? null : {
+      mid,
+      buyBps: finite(coefficients, "buy_bps"),
+      sellBps: finite(coefficients, "sell_bps"),
+      bpsPer100k: finite(coefficients, "bps_per_100k"),
+      impactK: finite(coefficients, "impact_k"),
+    },
+  };
+}
+
+export function parseMakerQuotesMessage(data: unknown): WireMakerQuotes | null {
+  const message = reader(MAKER_QUOTES_STREAM).row(typeof data === "string" ? parseJson(data) : undefined, "message");
+  return message["type"] === "maker_quotes" ? parseMakerQuotes(MAKER_QUOTES_STREAM, message) : null;
+}
 
 /**
  * A message on the `prices` stream: its markets for `{"type":"prices"}`, and `null` for any other type, such as the
@@ -483,6 +581,9 @@ function parseMarkets(route: string, body: unknown): readonly WireMarket[] {
   const read = reader(route);
   return read.rows(body, "body", MARKETS_MAX).map((raw) => {
     const market = read.row(raw, "market");
+    const bid = read.optional(market, "bid");
+    const ask = read.optional(market, "ask");
+    if (!("bid" in market) || !("ask" in market) || (bid === null) !== (ask === null) || (bid !== null && ask !== null && (bid === 0n || bid >= ask))) throw read.bad("bid/ask", "is not a two-sided price or two nulls");
     return {
       market: read.market(market),
       symbol: read.text(market, "symbol"),
@@ -490,10 +591,8 @@ function parseMarkets(route: string, body: unknown): readonly WireMarket[] {
       indexPrice: read.natural(market, "index_price"),
       markPrice: read.natural(market, "mark_price"),
       markAtMs: read.index(market, "mark_at_ms"),
-      levels: read.rows(market["levels"], "levels", QUOTE_LEVELS_MAX).map((rawLevel) => {
-        const level = read.row(rawLevel, "levels[]");
-        return { maxLots: read.natural(level, "max_lots"), bid: read.natural(level, "bid"), ask: read.natural(level, "ask") };
-      }),
+      bid,
+      ask,
       fundingRatePpmPerHour: read.int(market, "funding_rate_ppm_per_hour"),
       longLots: read.natural(market, "long_lots"),
       shortLots: read.natural(market, "short_lots"),
@@ -643,11 +742,17 @@ function parsePositionTrade(read: ReturnType<typeof reader>, position: Row): Wir
 function parseFillOutcome(read: ReturnType<typeof reader>, raw: unknown): WireFillOutcome | null {
   if (raw === null || raw === undefined) return null;
   const outcome = read.row(raw, "outcome");
+  // Both absent where the fill paid no builder, and from an engine before builder codes.
+  const builderFee = read.optional(outcome, "builder_fee") ?? 0n;
+  const builder = builderFee === 0n ? null : read.key(outcome, "builder");
+  if (builder === null && outcome["builder"] !== undefined && outcome["builder"] !== null) throw read.bad("builder", "is stated with no builder fee");
   return {
     positionBefore: read.int(outcome, "position_before"),
     entryPrice: read.optional(outcome, "entry_price"),
     closedPnl: read.int(outcome, "closed_pnl"),
     fee: read.natural(outcome, "fee"),
+    builderFee,
+    builder,
     funding: read.int(outcome, "funding"),
     openedFillId: read.optional(outcome, "opened_fill"),
   };
@@ -697,6 +802,102 @@ function parseOrderHistory(route: string, body: unknown): readonly WireOrderReco
       state: read.oneOf(record, "state", ["open", "triggered", "filled", "cancelled", "expired", "insufficient_margin", "reduce_only", "liquidated"] as const),
     };
   });
+}
+
+const U64_MAX = (1n << 64n) - 1n;
+const I64_MIN = -(1n << 63n);
+const I64_MAX = (1n << 63n) - 1n;
+
+function parseApiKeys(route: string, body: unknown): WireApiKeys {
+  const read = reader(route);
+  const view = read.row(body, "body");
+  const decimal = (from: Row, field: string, signed = false): bigint => decimalOf(read, from, field, signed);
+  const maxKeys = read.index(view, "max_keys");
+  if (maxKeys === 0 || maxKeys > API_KEYS_LIST_MAX) throw read.bad("max_keys", `is not a cap from 1 to ${String(API_KEYS_LIST_MAX)}`);
+  const seen = new Set<string>();
+  const keys = read.rows(view["keys"], "keys", maxKeys).map((raw) => {
+    const key = read.row(raw, "keys[]");
+    const publicKey = read.key(key, "public_key");
+    if (seen.has(publicKey)) throw read.bad("keys", "lists one key twice");
+    seen.add(publicKey);
+    if (!("valid_until_ms" in key)) throw read.bad("valid_until_ms", "is absent");
+    // An engine rolled back past keys that never lapse states one's end as the u64 it holds.
+    const validUntilMs = key["valid_until_ms"] === null ? null : decimal(key, "valid_until_ms");
+    return { publicKey, validUntilMs: validUntilMs === U64_MAX ? null : validUntilMs, approvedAtMs: decimal(key, "approved_at_ms"), expired: read.flag(key, "expired") };
+  });
+  if (!("browser" in view)) throw read.bad("browser", "is absent");
+  const browser = view["browser"] === null ? null : (() => {
+    const slot = read.row(view["browser"], "browser");
+    return { publicKey: read.key(slot, "public_key"), expiresAt: decimal(slot, "expires_at", true), expired: read.flag(slot, "expired") };
+  })();
+  return { account: read.key(view, "account"), keys, browser, nonce: decimal(view, "nonce"), maxKeys, checkedAtMs: decimal(view, "checked_at_ms") };
+}
+
+/** A u64 (an i64 where `signed`) as a view writes it: decimal text with no sign but a minus, and no leading zero. */
+function decimalOf(read: ReturnType<typeof reader>, from: Row, field: string, signed = false): bigint {
+  const value = from[field];
+  if (typeof value !== "string" || value.length > 20 || !(signed ? /^(?:0|-?[1-9]\d*)$/ : /^(?:0|[1-9]\d*)$/).test(value)) throw read.bad(field, "is not a whole number as a string");
+  const number = BigInt(value);
+  if (signed ? number < I64_MIN || number > I64_MAX : number > U64_MAX) throw read.bad(field, signed ? "is outside an i64" : "is outside a u64");
+  return number;
+}
+
+function parseBuilders(route: string, body: unknown): WireBuilders {
+  const read = reader(route);
+  const view = read.row(body, "body");
+  const maxBuilders = read.index(view, "max_builders");
+  if (maxBuilders === 0 || maxBuilders > BUILDERS_LIST_MAX) throw read.bad("max_builders", `is not a cap from 1 to ${String(BUILDERS_LIST_MAX)}`);
+  const maxFeePpm = read.index(view, "max_fee_ppm");
+  if (maxFeePpm > BUILDER_FEE_MAX_PPM) throw read.bad("max_fee_ppm", `is above ${String(BUILDER_FEE_MAX_PPM)}, the most any engine allows`);
+  const seen = new Set<string>();
+  const builders = read.rows(view["builders"], "builders", maxBuilders).map((raw) => {
+    const approval = read.row(raw, "builders[]");
+    const builder = read.key(approval, "builder");
+    if (seen.has(builder)) throw read.bad("builders", "lists one builder twice");
+    seen.add(builder);
+    const approved = read.index(approval, "max_fee_ppm");
+    if (approved === 0 || approved > BUILDER_FEE_MAX_PPM) throw read.bad("max_fee_ppm", "is no fee an approval holds");
+    return { builder, maxFeePpm: approved, approvedAtMs: decimalOf(read, approval, "approved_at_ms") };
+  });
+  return { account: read.key(view, "account"), builders, nonce: decimalOf(read, view, "nonce"), maxBuilders, maxFeePpm, checkedAtMs: decimalOf(read, view, "checked_at_ms") };
+}
+
+/** Whether a batch carries an order with a builder, which only `/v2/batch` takes. */
+function parseBuilderEarnings(route: string, body: unknown): WireBuilderEarnings {
+  const read = reader(route);
+  const view = read.row(body, "body");
+  // `i128` atoms the engine sums from fees, none negative.
+  const atoms = (from: Row, field: string): bigint => {
+    const value = from[field];
+    if (typeof value !== "string" || value.length > 39 || !/^(?:0|[1-9]\d*)$/.test(value)) throw read.bad(field, "is not a whole number of atoms as a string");
+    const amount = BigInt(value);
+    if (amount > I128_MAX) throw read.bad(field, "is outside an i128");
+    return amount;
+  };
+  const daysKept = read.index(view, "days_kept");
+  if (daysKept === 0 || daysKept > DAYS_KEPT) throw read.bad("days_kept", `is not a count of days from 1 to ${String(DAYS_KEPT)}`);
+  const total = atoms(view, "total");
+  const fills = decimalOf(read, view, "fills");
+  const checkedAtMs = decimalOf(read, view, "checked_at_ms");
+  const day = BigInt(DAY_MS);
+  let previous = -1n;
+  const days = read.rows(view["days"], "days", daysKept).map((raw) => {
+    const row = read.row(raw, "days[]");
+    const startMs = decimalOf(read, row, "start_ms");
+    if (startMs % day !== 0n || startMs <= previous) throw read.bad("days[].start_ms", "is not the start of a UTC day after the one before");
+    previous = startMs;
+    const fees = atoms(row, "fees");
+    const dayFills = decimalOf(read, row, "fills");
+    if (fees === 0n || dayFills === 0n) throw read.bad("days[]", "is a day the builder was paid nothing in");
+    return { startMs, fees, fills: dayFills };
+  });
+  // The engine keeps the latest day it was paid in whatever its age, and the days within `daysKept` of it.
+  const [oldest, latest] = [days[0], days[days.length - 1]];
+  if ((total === 0n) !== (fills === 0n) || (total === 0n) !== (latest === undefined)) throw read.bad("total", "and the fills and days do not agree on whether the builder was paid");
+  if (latest !== undefined && latest.startMs > checkedAtMs) throw read.bad("days[].start_ms", "is a day after the read");
+  if (oldest !== undefined && latest !== undefined && latest.startMs - oldest.startMs >= BigInt(daysKept) * day) throw read.bad("days", `span more than ${String(daysKept)} days`);
+  if (days.reduce((sum, row) => sum + row.fees, 0n) > total || days.reduce((sum, row) => sum + row.fills, 0n) > fills) throw read.bad("total", "is less than its days");
+  return { builder: read.key(view, "builder"), total, fills, days, daysKept, checkedAtMs };
 }
 
 function parseFundingPayments(route: string, body: unknown): readonly WireFundingPayment[] {
@@ -784,9 +985,9 @@ function parseFills(route: string, body: unknown): readonly WireFill[] {
 function parseRfq(route: string, body: unknown): WireRfq {
   const read = reader(route);
   const rfq = read.row(body, "body");
-  const quote = { id: read.natural(rfq, "id"), account: read.key(rfq, "account"), market: read.market(rfq), lots: read.natural(rfq, "lots"), bid: read.optional(rfq, "bid"), ask: read.optional(rfq, "ask"), priced: read.flag(rfq, "priced"), expiresAtMs: read.index(rfq, "expires_at_ms") };
-  if (quote.priced && (quote.bid === null || quote.ask === null)) throw read.bad("priced", "is set on a request that carries no price");
-  return quote;
+  const [bid, ask] = [read.natural(rfq, "bid"), read.natural(rfq, "ask")];
+  if (bid === 0n || bid >= ask) throw read.bad("bid/ask", "is not a two-sided price");
+  return { id: read.natural(rfq, "id"), account: read.key(rfq, "account"), market: read.market(rfq), lots: read.natural(rfq, "lots"), bid, ask, expiresAtMs: read.index(rfq, "expires_at_ms") };
 }
 
 /** The account an answer carries beside what it answers: one it cannot be read as is dropped, never the answer with it. */
@@ -861,63 +1062,6 @@ function parseBatch(actions: WireBatch["actions"]): (route: string, body: unknow
   };
 }
 
-function parseAgents(route: string, body: unknown): WireAgents {
-  const read = reader(route);
-  const row = read.row(body, "body");
-  const integer = (from: Row, field: string, signed = false): bigint => {
-    const text = read.text(from, field);
-    if (text.length > 20 || !(signed ? /^(?:0|-?[1-9]\d*)$/ : /^(?:0|[1-9]\d*)$/).test(text)) throw read.bad(field, "is not canonical integer text");
-    const value = BigInt(text);
-    if (value < (signed ? -(1n << 63n) : 0n) || value > (signed ? (1n << 63n) - 1n : (1n << 64n) - 1n)) throw read.bad(field, "is out of range");
-    return value;
-  };
-  const account = read.key(row, "account");
-  const checkedAtMs = integer(row, "checked_at_ms");
-  const ready = read.flag(row, "ready");
-  const legacyObserved = read.flag(row, "legacy_observed");
-  const registry = read.oneOf(row, "registry", ["unobserved", "absent", "present"]);
-  const conflictHeight = row["conflict_height"] === null ? null : integer(row, "conflict_height");
-  const observation = row["observation"] === null ? null : (() => {
-    const observed = read.row(row["observation"], "observation");
-    const before = integer(observed, "before");
-    const after = integer(observed, "after");
-    const atMs = integer(observed, "at_ms");
-    if (before > after || atMs > checkedAtMs) throw read.bad("observation", "has inconsistent bounds");
-    return { before, after, atMs };
-  })();
-  if (ready && (observation === null || !legacyObserved || registry === "unobserved" || conflictHeight !== null)) throw read.bad("ready", "has no complete confirmed observation");
-  if ((observation === null) !== (registry === "unobserved")) throw read.bad("registry", "disagrees with the observation");
-  const seen = new Set<string>();
-  let legacyCount = 0;
-  let additionalCount = 0;
-  const source = (from: Row, field: string): { readonly expiresAt: bigint; readonly expired: boolean } | null => {
-    if (from[field] === null) return null;
-    const grant = read.row(from[field], field);
-    const expiresAt = integer(grant, "expires_at", true);
-    const expired = read.flag(grant, "expired");
-    if (expired !== (expiresAt * 1000n <= checkedAtMs)) throw read.bad(field, "has inconsistent expiry");
-    return { expiresAt, expired };
-  };
-  const agents = read.rows(row["agents"], "agents", MAX_AGENTS + 1).map((value) => {
-    const agent = read.row(value, "agent");
-    const publicKey = read.key(agent, "public_key");
-    if (/^0+$/.test(publicKey) || seen.has(publicKey)) throw read.bad("public_key", "is zero or duplicated");
-    seen.add(publicKey);
-    const legacy = source(agent, "legacy");
-    const additional = source(agent, "additional");
-    const authorized = read.flag(agent, "authorized");
-    if (legacy === null && additional === null) throw read.bad("agent", "has no grant source");
-    if (legacy !== null) legacyCount += 1;
-    if (additional !== null) additionalCount += 1;
-    if (legacyCount > 1 || additionalCount > MAX_AGENTS) throw read.bad("agents", "exceeds the grant-source capacity");
-    if (legacy !== null && !legacyObserved || additional !== null && registry !== "present") throw read.bad("agent", "has an unobserved source");
-    const live = legacy !== null && !legacy.expired || ready && additional !== null && !additional.expired;
-    if (authorized && publicKey !== account && (conflictHeight !== null || !live)) throw read.bad("authorized", "contradicts adoption or expiry state");
-    return { publicKey, legacy, additional, authorized };
-  });
-  return { account, agents, observation, checkedAtMs, ready, legacyObserved, registry, conflictHeight };
-}
-
 export function createPerpsApi(fetch: Fetch, upstream: UpstreamOptions): PerpsApi {
   const base = upstream.baseUrl.replace(/\/+$/, "");
 
@@ -944,30 +1088,36 @@ export function createPerpsApi(fetch: Fetch, upstream: UpstreamOptions): PerpsAp
   }
 
   return {
-    info: (options) => exchange("/v1/info", undefined, options, parseInfo),
-    markets: (options) => exchange("/v1/markets", undefined, options, parseMarkets),
+    info: (options) => exchange("/v2/info", undefined, options, parseInfo),
+    markets: (options) => exchange("/v2/markets", undefined, options, parseMarkets),
+    makerQuotes: (market, options) => exchange(`/v2/maker-quotes/${String(market)}`, undefined, options,
+      (route, body) => parseMakerQuotes(route, reader(route).row(body, "body"))),
     candles: (market, interval, { limit, beforeMs }, options) =>
-      exchange(`/v1/candles?market=${String(market)}&interval=${interval}${limit === undefined ? "" : `&limit=${String(limit)}`}${beforeMs === undefined ? "" : `&before=${String(beforeMs)}`}`, undefined, options, parseCandles),
-    account: (account, options) => exchange(`/v1/account?account=${account}`, undefined, options, parseAccount),
-    agents: (account, options) => exchange(`/v1/agents?account=${account}`, undefined, options, parseAgents),
-    fills: (account, options) => exchange(`/v1/fills?account=${account}`, undefined, options, parseFills),
-    orderHistory: (account, options) => exchange(`/v1/orders/history?account=${account}`, undefined, options, parseOrderHistory),
-    fundingPayments: (account, options) => exchange(`/v1/funding/payments?account=${account}`, undefined, options, parseFundingPayments),
-    accountStats: (account, options) => exchange(`/v1/account/stats?account=${account}`, undefined, options, parseAccountStats),
-    funding: (market, limit, options) => exchange(`/v1/funding?market=${String(market)}${limit === undefined ? "" : `&limit=${String(limit)}`}`, undefined, options, parseFunding),
-    trades: (market, limit, options) => exchange(`/v1/trades?market=${String(market)}${limit === undefined ? "" : `&limit=${String(limit)}`}`, undefined, options, parseTrades),
-    requestQuote: (request, options) => exchange("/v1/rfq", request, options, parseRfq),
-    quote: (id, options) => exchange(`/v1/rfq/${id.toString()}`, undefined, options, parseRfq),
-    order: (order, options) => exchange("/v1/orders", order, options, parseOutcome),
-    cancel: (cancel, options) => exchange("/v1/orders/cancel", cancel, options, parseAccountAfter),
-    adjustMargin: (adjust, options) => exchange("/v1/margin", adjust, options, parseAccountAfter),
-    setLeverage: (set, options) => exchange("/v1/leverage", set, options, parseAccountAfter),
-    batch: (batch, options) => exchange("/v1/batch", batch, options, parseBatch(batch.actions)),
+      exchange(`/v2/candles?market=${String(market)}&interval=${interval}${limit === undefined ? "" : `&limit=${String(limit)}`}${beforeMs === undefined ? "" : `&before=${String(beforeMs)}`}`, undefined, options, parseCandles),
+    account: (account, options) => exchange(`/v2/account?account=${account}`, undefined, options, parseAccount),
+    fills: (account, options) => exchange(`/v2/fills?account=${account}`, undefined, options, parseFills),
+    orderHistory: (account, options) => exchange(`/v2/orders/history?account=${account}`, undefined, options, parseOrderHistory),
+    fundingPayments: (account, options) => exchange(`/v2/funding/payments?account=${account}`, undefined, options, parseFundingPayments),
+    accountStats: (account, options) => exchange(`/v2/account/stats?account=${account}`, undefined, options, parseAccountStats),
+    funding: (market, limit, options) => exchange(`/v2/funding?market=${String(market)}${limit === undefined ? "" : `&limit=${String(limit)}`}`, undefined, options, parseFunding),
+    trades: (market, limit, options) => exchange(`/v2/trades?market=${String(market)}${limit === undefined ? "" : `&limit=${String(limit)}`}`, undefined, options, parseTrades),
+    requestQuote: (request, options) => exchange("/v2/rfq", request, options, parseRfq),
+    order: (order, options) => exchange("/v2/orders", order, options, parseOutcome),
+    cancel: (cancel, options) => exchange("/v2/orders/cancel", cancel, options, parseAccountAfter),
+    adjustMargin: (adjust, options) => exchange("/v2/margin", adjust, options, parseAccountAfter),
+    setLeverage: (set, options) => exchange("/v2/leverage", set, options, parseAccountAfter),
+    batch: (batch, options) => exchange("/v2/batch", batch, options, parseBatch(batch.actions)),
+    builders: (account, options) => exchange(`/v2/builders?account=${account}`, undefined, options, parseBuilders),
+    builderEarnings: (builder, options) => exchange(`/v2/builders/earnings?builder=${builder}`, undefined, options, parseBuilderEarnings),
+    approveBuilderFee: (approve, options) => exchange("/v2/builders/approve", approve, options, parseBuilders),
+    apiKeys: (account, options) => exchange(`/v2/api-keys?account=${account}`, undefined, options, parseApiKeys),
+    approveApiKey: (approve, options) => exchange("/v2/api-keys/approve", approve, options, parseApiKeys),
+    revokeApiKey: (revoke, options) => exchange("/v2/api-keys/revoke", revoke, options, parseApiKeys),
 
     async withdraw(transaction) {
       let answer: HttpAnswer;
       try {
-        answer = await send("/v1/withdraw", { transaction: toWireTransaction(transaction) }, undefined, () => perpsWithdrawFailure(null, undefined, `timed out after ${String(WITHDRAW_TIMEOUT_MS)}ms`), WITHDRAW_TIMEOUT_MS);
+        answer = await send("/v2/withdraw", { transaction: toWireTransaction(transaction) }, undefined, () => perpsWithdrawFailure(null, undefined, `timed out after ${String(WITHDRAW_TIMEOUT_MS)}ms`), WITHDRAW_TIMEOUT_MS);
       } catch (error) {
         if (error instanceof TransactionError) throw error;
         throw perpsWithdrawFailure(null, undefined, `no response (${(textOf(error, "message") ?? String(error)).slice(0, REASON_LIMIT)})`);

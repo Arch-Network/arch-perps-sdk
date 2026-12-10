@@ -31,7 +31,7 @@ it("cleans stale code and installs the packed SDK outside the private workspace"
       const upstream = {baseUrl:'https://unused.invalid'};
       const sdk = createPerpsSdk({networkId:'mainnet', fetch:()=>{throw new Error('unexpected HTTP')}, indexerRpc:upstream, indexerRest:upstream, validatorRpc:upstream});
       if (Object.keys(sdk).sort().join(',') !== 'perps,registry') throw new Error('wrong public surface');
-      for (const name of ['placeOrder','registerAgent','revokeAgent','fund','withdraw','closeAll']) {
+      for (const name of ['placeOrder','apiKeys','approveApiKey','revokeApiKey','builders','approveBuilderFee','makerQuotes','fund','withdraw','closeAll']) {
         if (typeof sdk.perps[name] !== 'function') throw new Error('missing '+name);
       }
       sdk.perps.createAgent();

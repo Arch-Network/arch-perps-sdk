@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Any, Mapping
+from typing import Any, Mapping, Callable
 
 PPM = 1_000_000
 
@@ -259,18 +259,11 @@ def worst_price(
     return price_of_atoms(worst_price_atoms(side, reference, slip, units), units)
 
 
-def quoted_price(market: Mapping, side: str, size: str) -> str | None:
-    units = units_of_market(market)
-    lots = lots_of_size(size, units)
-    if lots is None or not lots:
-        return None
-    for tier in market["tiers"]:
-        if lots <= lots_of_size(tier["max_size"], units):
-            return tier["ask" if side == "buy" else "bid"]
-    return None
+def quoted_price(market, side, size, source=None):
+    return None if source is None else source.price_at(side, size)
 
 
-def _notional_size(market, lots, price, bound):
+def _notional_size(market, lots, price, bound=None):
     units = units_of_market(market)
     if lots <= 0:
         return {"ok": False, "reason": "below-lot"}
@@ -280,7 +273,6 @@ def _notional_size(market, lots, price, bound):
         "ok": True,
         "size": size_of_lots(lots, units),
         "price": price,
-        "bound": bound,
     }
 
 
@@ -302,7 +294,7 @@ def size_for_notional(market, value, price):
     return _notional_size(market, int(atoms) // per_lot, price, "lot")
 
 
-def quoted_size_for_notional(market, side, value):
+def quoted_size_for_notional(market, side, value, source=None):
     units = units_of_market(market)
     try:
         atoms = ratio(value) * 10**units.decimals
@@ -310,31 +302,44 @@ def quoted_size_for_notional(market, side, value):
             raise ValueError()
     except ValueError:
         return {"ok": False, "reason": "malformed"}
-    if not int(atoms):
+    atoms = int(atoms)
+    if not atoms:
         return {"ok": False, "reason": "zero"}
-    filled = None
-    for tier in market["tiers"]:
-        price = tier["ask" if side == "buy" else "bid"]
-        per_lot = atoms_of_price(price, units)
-        if not per_lot:
-            continue
-        lots, takes = int(atoms) // per_lot, lots_of_size(tier["max_size"], units)
-        if lots <= takes:
-            return (
-                _notional_size(market, filled[0], filled[1], "tier")
-                if filled and lots <= filled[0]
-                else _notional_size(market, lots, price, "lot")
-            )
-        filled = (takes, price)
-    return {
-        "ok": False,
-        "reason": (
-            "above-max"
-            if filled
-            and int(atoms) // per_lot > lots_of_size(market["max_order_size"], units)
-            else "no-price"
-        ),
-    }
+    if source is None:
+        return {"ok": False, "reason": "no-price"}
+    cap = lots_of_size(source.max_size, units)
+    if cap is None:
+        raise ValueError("Invalid curve size")
+    price_at = lambda lots: source.price_at(side, size_of_lots(lots, units))
+    cap_price = price_at(cap)
+    if cap_price is None:
+        return {"ok": False, "reason": "no-price"}
+    full = source.bounds(side, 1, cap)
+    if full is not None and cap * atoms_of_price(full["high"], units) < atoms:
+        above = atoms // atoms_of_price(full["high"], units) > lots_of_size(
+            market["max_order_size"], units
+        )
+        return {"ok": False, "reason": "above-max" if above else "no-price"}
+
+    def fits(lots):
+        price = price_at(lots)
+        return price is not None and lots * atoms_of_price(price, units) <= atoms
+
+    def could_fit(low, high):
+        prices = source.bounds(side, low, high)
+        return (
+            prices is not None and low * atoms_of_price(prices["low"], units) <= atoms
+        )
+
+    lots = _curve_lots(cap, fits, could_fit)
+    if lots == 0:
+        return {"ok": False, "reason": "below-lot"}
+    price = price_at(lots)
+    return (
+        {"ok": False, "reason": "no-price"}
+        if price is None
+        else _notional_size(market, lots, price)
+    )
 
 
 def isolated_margin_atoms(side, lots, price, mark, leverage, initial_margin_ppm):
@@ -506,29 +511,44 @@ def max_isolated_size(
     )
 
 
-def max_market_size(market, free_collateral, side, slippage_percent, margin):
-    most = "0"
-    below = None
-    for tier in market["tiers"]:
-        quoted = tier["ask" if side == "buy" else "bid"]
+def max_market_size(
+    market, free_collateral, side, slippage_percent, margin, source=None
+):
+    def fits_at(quoted, fee_quote=None):
+        fee_quote = quoted if fee_quote is None else fee_quote
         worst = worst_price(market, side, quoted, slippage_percent)
         fee_at = (
-            worst_price(market, "buy", quoted, slippage_percent)
+            worst_price(market, "buy", fee_quote, slippage_percent)
             if side == "sell"
-            else quoted
+            else fee_quote
         )
-        fits = (
+        return (
             max_size(market, free_collateral, worst, side, margin.get("leverage"))
             if margin["mode"] == "cross"
             else max_isolated_size(
                 market, free_collateral, side, worst, margin["leverage"], fee_at
             )
         )
-        size = tier["max_size"] if ratio(fits) > ratio(tier["max_size"]) else fits
-        if (below is None or ratio(size) > ratio(below)) and ratio(size) > ratio(most):
-            most = size
-        below = tier["max_size"]
-    return most
+
+    if source is None:
+        return "0"
+    units = units_of_market(market)
+    cap = lots_of_size(source.max_size, units)
+    if cap is None:
+        raise ValueError("Invalid curve size")
+
+    def fits(lots):
+        size = size_of_lots(lots, units)
+        price = source.price_at(side, size)
+        return price is not None and ratio(size) <= ratio(fits_at(price))
+
+    def could_fit(low, high):
+        prices = source.bounds(side, low, high)
+        return prices is not None and ratio(size_of_lots(low, units)) <= ratio(
+            fits_at(prices["low"] if side == "buy" else prices["high"], prices["low"])
+        )
+
+    return size_of_lots(_curve_lots(cap, fits, could_fit), units)
 
 
 def limit_price(market, side, typed):
@@ -595,20 +615,17 @@ def size_share_percent(size, largest):
     return None if value < 0 or maximum <= 0 else min(100, int(value * 100 / maximum))
 
 
-def slippage_percent(market, side, size):
+def slippage_percent(market, side, size, source=None):
     units = units_of_market(market)
-    quoted = quoted_price(market, side, size)
-    if market.get("bid") is None or market.get("ask") is None or quoted is None:
+    price = quoted_price(market, side, size, source)
+    if price is None or source is None:
         return None
-    bid, ask = atoms_of_price(market["bid"], units), atoms_of_price(
-        market["ask"], units
-    )
-    if bid <= 0 or ask < bid:
+    mid = 2 * atoms_of_price(source.midpoint, units)
+    if mid == 0:
         return None
-    twice = atoms_of_price(quoted, units) * 2
-    mid = bid + ask
+    twice = 2 * atoms_of_price(price, units)
     past = twice - mid if side == "buy" else mid - twice
-    return scaled(0 if past <= 0 else div_round(past * 1_000_000, mid, "ceil"), 4)
+    return scaled(0 if past <= 0 else div_round(past * 1000000, mid, "ceil"), 4)
 
 
 def taker_fee(market, size, price):
@@ -668,21 +685,6 @@ def return_on_margin_hundredths(pnl, margin):
     return None if margin <= 0 else div_round(pnl * 10_000, margin, "half-up")
 
 
-def tiers_up_to(market, side, size):
-    units = units_of_market(market)
-    lots = value = 0
-    for tier in market["tiers"]:
-        added = lots_of_size(tier["max_size"], units)
-        lots += added
-        value += added * atoms_of_price(tier["ask" if side == "buy" else "bid"], units)
-        if ratio(size) <= ratio(tier["max_size"]):
-            return {
-                "size": size_of_lots(lots, units),
-                "notional": money_of_atoms(value, units),
-            }
-    return None
-
-
 def open_interest_share(market):
     long, short = ratio(market["long_open_interest"]), ratio(
         market["short_open_interest"]
@@ -718,7 +720,7 @@ def reverse(market, position):
     }
 
 
-def order_fit(market, order, position):
+def order_fit(market, order, position, source=None):
     units = units_of_market(market)
     lots = lots_of_size(order["size"], units)
     against = (
@@ -744,7 +746,7 @@ def order_fit(market, order, position):
         if order.get("limit_price") is None:
             fills = True
         else:
-            standing = quoted_price(market, order["side"], order["size"])
+            standing = quoted_price(market, order["side"], order["size"], source)
             limit = atoms_of_price(
                 order["limit_price"],
                 units,
@@ -1078,3 +1080,96 @@ def order_breakeven(market, side, size, price, position=None):
     return _breakeven(
         opening, opened, opened * at, -(charged - charged * held // lots), fee, units
     )
+
+
+@dataclass(frozen=True)
+class OrderPrices:
+    max_size: str
+    midpoint: str
+    price_at: Callable[[str, str], str | None]
+    bounds: Callable[[str, int, int], dict | None]
+
+
+def _curve_lots(cap, fits, could_fit):
+    def search(low, high):
+        if high < low or not could_fit(low, high):
+            return 0
+        if fits(high):
+            return high
+        if high == low:
+            return 0
+        mid = (low + high) // 2
+        upper = search(mid + 1, high - 1)
+        return search(low, mid) if upper == 0 else upper
+
+    return search(1, cap)
+
+
+def maker_order_prices(market, snapshot):
+    import math
+
+    model = snapshot.get("model")
+    maximum = snapshot.get("max_size")
+    if (
+        model is None
+        or maximum is None
+        or snapshot["market"] != market["id"]
+        or snapshot.get("lot_size") != market["lot_size"]
+    ):
+        return None
+    units = units_of_market(market)
+    cap = lots_of_size(maximum, units)
+    if cap is None or cap <= 0:
+        return None
+
+    def curve(size):
+        value = size * model["mid"]
+        impact = model["bps_per_100k"] * value / 100000 + model["impact_k"] * math.sqrt(
+            value
+        )
+        return model["mid"] * (1 + (model["buy_bps"] + impact) / 10000), model[
+            "mid"
+        ] * (1 - (model["sell_bps"] + impact) / 10000)
+
+    points = [float(market["lot_size"]), float(maximum)]
+    turning = 0
+    if model["bps_per_100k"] * model["impact_k"] < 0:
+        turning = (
+            (-model["impact_k"] / (2 * model["bps_per_100k"] / 100000)) ** 2
+            / model["mid"]
+            * units.lots_per_unit
+        )
+        if 1 < turning < cap:
+            points.append(turning / units.lots_per_unit)
+    for size in points:
+        buy, sell = curve(size)
+        if not math.isfinite(buy) or not math.isfinite(sell) or buy < sell or sell <= 0:
+            return None
+
+    def price_at(side, size):
+        lots = lots_of_size(size, units)
+        if lots is None or lots == 0 or lots > cap:
+            return None
+        buy, sell = curve(float(size_of_lots(lots, units)))
+        atoms = atoms_of_price(
+            format(buy if side == "buy" else sell, ".12f"),
+            units,
+            "ceil" if side == "buy" else "floor",
+        )
+        return None if atoms is None or atoms <= 0 else price_of_atoms(atoms, units)
+
+    def bounds(side, low, high):
+        ends = [
+            price_at(side, size_of_lots(low, units)),
+            price_at(side, size_of_lots(high, units)),
+        ]
+        if None in ends:
+            return None
+        if low < turning < high:
+            for lots in (math.floor(turning), math.ceil(turning)):
+                price = price_at(side, size_of_lots(lots, units))
+                if price is not None:
+                    ends.append(price)
+        return {"low": min(ends, key=ratio), "high": max(ends, key=ratio)}
+
+    return OrderPrices(maximum, format(model["mid"], ".12f"), price_at, bounds)

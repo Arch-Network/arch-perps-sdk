@@ -189,7 +189,7 @@ async def test_signed_posts_are_never_redirected(status):
     ) as client:
         with pytest.raises(ReadError):
             await Transport(client).request(
-                "POST", "https://engine.test/v1/orders", {"signature": "11" * 64}
+                "POST", "https://engine.test/v2/orders", {"signature": "11" * 64}
             )
     assert len(requests) == 1
     assert requests[0].url.host == "engine.test"

@@ -38,9 +38,6 @@ export const PERPS_ERRORS: readonly IdlErrorEntry[] = [
   { code: 62, name: "SettleAccountCount", msg: "settle_account_count" },
   { code: 63, name: "SettleEmpty", msg: "settle_empty" },
   { code: 64, name: "SettleAccountOrder", msg: "settle_account_order" },
-  { code: 70, name: "AgentInvalid", msg: "agent_invalid" },
-  { code: 71, name: "AgentExpiryInvalid", msg: "agent_expiry_invalid" },
-  { code: 72, name: "AgentRegistryFull", msg: "agent_registry_full" },
 ];
 
 /** The program maps a failed CPI onto its own `CpiFailed` (`perps/program/src/processor.rs:192-206`), so a code its instruction fails with is its own. */
@@ -61,9 +58,7 @@ const REASON_LIMIT = 240;
  * has stopped quoting. The quote stays refused until it expires; a new one states the price the maker stands behind now.
  */
 export const LAST_LOOK = "last_look";
-/** An order named a quote the engine no longer holds: it expired before the order arrived, or a newer request replaced it. */
-export const UNKNOWN_RFQ = "unknown_rfq";
-/** The maker quotes no price for the size: its standing quote lapsed, or no tier covers the size. */
+/** The engine prices no fill for the size: the maker is not quoting the market, or not that size. */
 export const NO_QUOTE = "no_quote";
 /** A batch's check refused: the account no longer holds the position, or the market its lot or mark, it was built for. */
 export const POSITION_CHANGED = "position_changed";
@@ -119,7 +114,7 @@ export function perpsStatusFailure(route: string, status: number, label: string 
 export function perpsWithdrawFailure(status: number | null, label: string | undefined, why: string): TransactionError {
   // Only the engine's own word says nothing was sent: a 4xx with no label is an intermediary's.
   const declined = status !== null && status >= 400 && status < 500 && label !== undefined;
-  const message = `perps v1/withdraw: ${why}`;
+  const message = `perps v2/withdraw: ${why}`;
   const detail: TransactionErrorDetail = { message, outcome: declined ? "not-broadcast" : "unknown", ...(label === undefined ? {} : { serverCode: label }) };
   return new TransactionError(declined ? "unknown" : "confirm-timeout", detail, message);
 }

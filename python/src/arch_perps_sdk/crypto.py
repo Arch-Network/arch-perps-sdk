@@ -95,8 +95,16 @@ def encode_order(order: Mapping[str, Any]) -> bytes:
         + u64(order["nonce"])
         + u64(order["isolated_margin"])
     )
-    if order.get("slippage_margin", 0):
-        result += u64(order["slippage_margin"])
+    if order.get("slippage_margin", 0) or order.get("builder") is not None:
+        builder = order.get("builder")
+        result += u64(order.get("slippage_margin", 0))
+        result += (
+            b"\0"
+            if builder is None
+            else b"\1"
+            + key(builder["builder"])
+            + struct.pack("<I", integer(builder["fee_ppm"], "fee_ppm", maximum=1000))
+        )
     return result
 
 
@@ -114,6 +122,31 @@ def encode_message(tag: str, message: Mapping[str, Any]) -> bytes:
         return account + u64(message["order_id"])
     if tag.endswith("/auth/v1"):
         return account + u64(message["expires_at_ms"])
+    if tag.endswith("/api-key-approve/v1"):
+        return (
+            account
+            + key(message["agent"])
+            + u64(message["valid_until_ms"])
+            + u64(message["expires_at_ms"])
+            + u64(message["nonce"])
+        )
+    if tag.endswith("/api-key-revoke/v1"):
+        return (
+            account
+            + key(message["agent"])
+            + u64(message["expires_at_ms"])
+            + u64(message["nonce"])
+        )
+    if tag.endswith("/builder-fee-approve/v1"):
+        return (
+            account
+            + key(message["builder"])
+            + struct.pack(
+                "<I", integer(message["max_fee_ppm"], "max_fee_ppm", maximum=1000)
+            )
+            + u64(message["expires_at_ms"])
+            + u64(message["nonce"])
+        )
     market = struct.pack("<H", integer(message["market"], "market", maximum=65535))
     if tag.endswith("/rfq/v1"):
         return account + market + u64(message["lots"]) + u64(message["nonce"])

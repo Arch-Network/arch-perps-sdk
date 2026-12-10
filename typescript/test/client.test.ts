@@ -52,20 +52,19 @@ describe("standalone construction", () => {
     await expect(sdk.perps.markets()).rejects.toSatisfy((error: unknown) => isReadError(error) && error.detail.reason === "not-configured");
   });
 
-  it("validates agent-list owner binding and preserves engine adoption metadata", async () => {
+  it("validates API-key owner binding and preserves the engine view", async () => {
     const owner = "ab".repeat(32);
     let servedOwner = owner;
     const fetch: Fetch = (url) => {
-      expect(url).toBe(`https://perps.test/v1/agents?account=${owner}`);
+      expect(url).toBe(`https://perps.test/v2/api-keys?account=${owner}`);
       return Promise.resolve({ status: 200, headers: { get: () => null }, text: () => Promise.resolve(JSON.stringify({
-        account: servedOwner, agents: [], ready: true, legacy_observed: true, registry: "absent",
-        observation: { before: "4", after: "5", at_ms: "1790000000000" }, checked_at_ms: "1790000000000", conflict_height: null,
+        account: servedOwner, keys: [], browser: null, max_keys: 64, nonce: "0", checked_at_ms: "1790000000000",
       })) });
     };
     const sdk = createPerpsSdk({ ...options(fetch), perps: { baseUrl: "https://perps.test" } });
-    const listed = await sdk.perps.agents({ address: owner });
-    expect(listed).toMatchObject({ owner, ready: true, registry: "absent", observation: { fromHeight: "4", throughHeight: "5" } });
+    const listed = await sdk.perps.apiKeys({ address: owner });
+    expect(listed).toMatchObject({ owner, keys: [], browser: null, maxKeys: 64 });
     servedOwner = "cd".repeat(32);
-    await expect(sdk.perps.agents({ address: owner })).rejects.toSatisfy((error: unknown) => isReadError(error) && error.kind === "malformed-response");
+    await expect(sdk.perps.apiKeys({ address: owner })).rejects.toSatisfy((error: unknown) => isReadError(error) && error.kind === "malformed-response");
   });
 });

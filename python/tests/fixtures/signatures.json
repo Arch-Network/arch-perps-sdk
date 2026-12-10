@@ -111,7 +111,7 @@
       "tag": "arch-perps/order/v1"
     },
     {
-      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000039300000000000000103505c18a30100003fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d6120000000000",
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000039300000000000000103505c18a30100003fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d612000000000000",
       "name": "isolated rfq buy with slippage margin",
       "signed": {
         "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
@@ -127,7 +127,7 @@
         "nonce": 1800000000000123,
         "reduce_only": false,
         "side": "buy",
-        "signature": "cf6015eda2503e581239f3ecba04d9d690415ef2aecffad8298e3b3dd549552549fd4d2360eb7ac99c2df5d8ab7c396b71895d14191ea0339028dd080b8da98f",
+        "signature": "2d3fe9b358cdbae07c769a6e92bf18e3eb4cc124ccccf6bb852e7f4ef4274fafbe1c36d48af2c285f01415a6bfaa914b444b2adc3393f656837f3f1a5692959d",
         "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
         "slippage_margin": 1234567
       },
@@ -233,7 +233,7 @@
       "tag": "arch-perps/order-with-exits/v1"
     },
     {
-      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d6120000000000a037a00000000000c06e8f0000000000",
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d612000000000000a037a00000000000c06e8f0000000000",
       "name": "isolated limit buy with exits and slippage margin",
       "signed": {
         "order": {
@@ -251,12 +251,146 @@
           "side": "buy",
           "slippage_margin": 1234567
         },
-        "signature": "41ef84d2fe23ab79d438ec1fb28a745012989575a48281c9e9cd327a7be6f5aa67d68e1f4d87aa078d5b5115e1143fd3d5a8956adca1459c6456e3ae0ca2b47e",
+        "signature": "bf5631913e96b174661e5f7d302ef224b6c55f5a62f27fa2802ef2de289d40ffab64416f66b98f29817e803a0eb159d558a393edd53f1c9a51e4e275181fc218",
         "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
         "stop_loss": 9400000,
         "take_profit": 10500000
       },
       "tag": "arch-perps/order-with-exits/v2"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa020000393000000000000000000000000000000000603a5d18a30100007b8098281765060000000000000000000000000000000000014444444444444444444444444444444444444444444444444444444444444444f4010000",
+      "name": "market buy with a builder",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "builder": {
+          "builder": "4444444444444444444444444444444444444444444444444444444444444444",
+          "fee_ppm": 500
+        },
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 0,
+        "kind": {
+          "type": "market"
+        },
+        "limit_price": 0,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "b31c28c589e404e0c68167ff9f1939bedabb4210c8e7d0d7660fd5a779f93eebe01dd7a6aee4146d8741c929919630e50746704d201ab2abfe9abfa7220098ec",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
+      },
+      "tag": "arch-perps/order/v2"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa02000039300000000000000104505c18a30100003fb496000000000000603a5d18a30100007b8098281765060015cd5b070000000087d6120000000000014444444444444444444444444444444444444444444444444444444444444444e8030000",
+      "name": "isolated rfq buy with slippage margin and a builder",
+      "signed": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "builder": {
+          "builder": "4444444444444444444444444444444444444444444444444444444444444444",
+          "fee_ppm": 1000
+        },
+        "expires_at_ms": 1800000060000,
+        "isolated_margin": 123456789,
+        "kind": {
+          "rfq_id": 1800000000004,
+          "type": "rfq"
+        },
+        "limit_price": 9876543,
+        "lots": 12345,
+        "market": 2,
+        "nonce": 1800000000000123,
+        "reduce_only": false,
+        "side": "buy",
+        "signature": "b275de66a8c91532e8d526846b40c94c3fbd8870ecd577c72ca17abab771c3352983bd8f4fd934274de110ef217083831e2adfe6781a9c06a82445c80d552934",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "slippage_margin": 1234567
+      },
+      "tag": "arch-perps/order/v2"
+    },
+    {
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0200003930000000000000023fb496000000000000603a5d18a30100007b8098281765060000000000000000000000000000000000014444444444444444444444444444444444444444444444444444444444444444fa000000a037a00000000000c06e8f0000000000",
+      "name": "limit buy with exits and a builder",
+      "signed": {
+        "order": {
+          "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+          "builder": {
+            "builder": "4444444444444444444444444444444444444444444444444444444444444444",
+            "fee_ppm": 250
+          },
+          "expires_at_ms": 1800000060000,
+          "isolated_margin": 0,
+          "kind": {
+            "type": "limit"
+          },
+          "limit_price": 9876543,
+          "lots": 12345,
+          "market": 2,
+          "nonce": 1800000000000123,
+          "reduce_only": false,
+          "side": "buy"
+        },
+        "signature": "a35482ac329efc074ed92bb46ad1d85c48ab10b837e9d4c51fac430197c828d3726e83eef143aee87c8ccc53c1ea0e668902ea3e1fda3fe0df9c4d0716c57bb5",
+        "signer": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "stop_loss": 9400000,
+        "take_profit": 10500000
+      },
+      "tag": "arch-perps/order-with-exits/v2"
+    }
+  ],
+  "owner_messages": [
+    {
+      "body": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "agent": "3333333333333333333333333333333333333333333333333333333333333333",
+        "expires_at_ms": 1800000600000,
+        "nonce": 1800000000000127,
+        "valid_until_ms": 1802592000000
+      },
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa33333333333333333333333333333333333333333333333333333333333333330018dbb2a3010000c0776518a30100007f80982817650600",
+      "challenge": "6bc637932576a947ef8c8491a06fb5d70985a137545ef56453677175b173b6f2",
+      "name": "approve api key",
+      "tag": "arch-perps/api-key-approve/v1"
+    },
+    {
+      "body": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "agent": "3333333333333333333333333333333333333333333333333333333333333333",
+        "expires_at_ms": 1800000600000,
+        "nonce": 1800000000000128
+      },
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa3333333333333333333333333333333333333333333333333333333333333333c0776518a30100008080982817650600",
+      "challenge": "b2041336b802d98f75fdaa09e18ef6d1204d1a913f556b170d7a4b1dbd4f1b5f",
+      "name": "revoke api key",
+      "tag": "arch-perps/api-key-revoke/v1"
+    },
+    {
+      "body": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "builder": "4444444444444444444444444444444444444444444444444444444444444444",
+        "expires_at_ms": 1800000600000,
+        "max_fee_ppm": 1000,
+        "nonce": 1
+      },
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa4444444444444444444444444444444444444444444444444444444444444444e8030000c0776518a30100000100000000000000",
+      "challenge": "8f699716499c3d1545dca8675d97fbae84c1fba60ea0e9062e2d1aee1080feb3",
+      "name": "approve builder fee",
+      "tag": "arch-perps/builder-fee-approve/v1"
+    },
+    {
+      "body": {
+        "account": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        "builder": "4444444444444444444444444444444444444444444444444444444444444444",
+        "expires_at_ms": 1800000600000,
+        "max_fee_ppm": 0,
+        "nonce": 2
+      },
+      "borsh": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa444444444444444444444444444444444444444444444444444444444444444400000000c0776518a30100000200000000000000",
+      "challenge": "f5da4576827ee5ca077ff77fefbcb2d0f16a9aeeaf4df6dbd4e7912ac44727a3",
+      "name": "withdraw builder fee approval",
+      "tag": "arch-perps/builder-fee-approve/v1"
     }
   ],
   "public_key": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",

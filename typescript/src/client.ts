@@ -8,7 +8,7 @@ import { InvalidArgumentError } from "./internal/domain/errors.js";
 import { createPerpsApi } from "./internal/perps/api.js";
 import { perpsProgramErrorTable } from "./internal/perps/errors.js";
 import { createPerpsNativeOperations } from "./internal/perps/core.js";
-import type { PerpsNativeOperations } from "./internal/perps/core-types.js";
+import type { PerpsNativeOperations, PerpsBuilderCode } from "./internal/perps/core-types.js";
 import type { NetworkId, NetworkRegistry } from "./internal/perps/registry.js";
 import { MAINNET, TESTNET } from "./defaults.js";
 import type { Fetch, UpstreamOptions } from "./internal/transport/http.js";
@@ -20,7 +20,7 @@ export interface PerpsSdkOptions {
   readonly indexerRpc: UpstreamOptions;
   readonly indexerRest: UpstreamOptions;
   readonly validatorRpc: UpstreamOptions;
-  readonly perps?: UpstreamOptions & { readonly streamUrl?: string };
+  readonly perps?: UpstreamOptions & { readonly streamUrl?: string; readonly builder?: PerpsBuilderCode };
   readonly webSocket?: WebSocketFactory;
   readonly registry?: NetworkRegistry;
   readonly clock?: () => number;
@@ -63,6 +63,7 @@ export function createPerpsSdk(options: PerpsSdkOptions): PerpsSdk {
       registry,
       options.perps === undefined ? null : createPerpsApi(options.fetch, options.perps),
       streamUrl === undefined || options.webSocket === undefined ? null : { url: streamUrl, webSocket: options.webSocket },
+      options.perps?.builder,
     ),
   };
 }

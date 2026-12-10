@@ -29,7 +29,7 @@ export interface PerpsTrade {
   readonly realizedPnl: string;
   /** What the lots it holds have made since they were opened, at the mark; `null` for a closed trade, and where its position is not read. */
   readonly unrealizedPnl: string | null;
-  /** The taker fees and a liquidation's fee its fills paid. */
+  /** The taker and builder fees and a liquidation's fee its fills paid. */
   readonly fees: string;
   /** Funding paid to it; negative when it paid. */
   readonly funding: string;
@@ -294,7 +294,7 @@ export function perpsTrades(markets: readonly PerpsMarket[], fills: readonly Per
       const signed = fill.side === "buy" ? lots : -lots;
       const before = outcome.before === null ? 0n : (outcome.before.side === "long" ? 1n : -1n) * lotsOrZero(outcome.before.size, units);
       const after = before + signed;
-      const fee = atomsOfMoney(outcome.fee, units);
+      const fee = atomsOfMoney(outcome.fee, units) + (outcome.builderFee === undefined ? 0n : atomsOfMoney(outcome.builderFee, units));
       const margin = atomsOfMoney(fill.isolatedMargin, units);
       if (before === 0n) {
         current = start(market, units, signed > 0n ? "long" : "short", true, fill.time, fill.id, margin > 0n);

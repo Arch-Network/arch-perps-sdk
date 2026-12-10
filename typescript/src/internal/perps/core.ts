@@ -1,14 +1,18 @@
 import type { ChainContext } from "../chain/context.js";
-import type { WebSocketFactory } from "../transport/socket.js";
+import type { NetworkRegistry } from "./registry.js";
 import type { PerpsApi } from "./api.js";
-import type { PerpsNativeOperations } from "./core-types.js";
+import { approveApiKey, readApiKeys, revokeApiKey } from "./api-keys.js";
+import { approveBuilderFee, readBuilderEarnings, readBuilders } from "./builders.js";
+import { executeCancelExit, executeEnableTrading, executeExecuteExit, executeFund, executeRequestExit, executeWithdraw, previewFund, readFundSources } from "./wallet.js";
 import { perpsFundingSecondsLeft } from "./math.js";
 import { createAgent } from "./message.js";
-import { accountOf, deploymentOf, marketAtPrices, marketOf, ownerOf, perpsDayVolumeOf, pricesCover, readAgents, readCandles, readDayChange, readFundingHistory, readMarketTrades, readOwnerState, readSharedMarkets, readTradingHistory } from "./reads.js";
-import type { NetworkRegistry } from "./registry.js";
-import { openPriceStream } from "./stream.js";
+import { accountOf, apiOf, deploymentOf, marketAtPrices, marketOf, ownerOf, perpsDayVolumeOf, pricesCover, readCandles, readDayChange, readFundingHistory, readMarketTrades, readOwnerState, readTradingHistory, readSharedMarkets } from "./reads.js";
 import { adjustMargin, cancelAll, cancelOrder, closeAll, getFills, getFundingPayments, getOrderHistory, getPortfolio, moveTpSl, placeOrder, requestQuote, reverse, setLeverage, setTpSl, trade, type TradingDeps } from "./trading.js";
-import { executeCancelExit, executeEnableTrading, executeExecuteExit, executeFund, executeRegisterAgent, executeRequestExit, executeRevokeAgent, executeWithdraw, previewFund, readFundSources } from "./wallet.js";
+import { makerQuotesOf, openMakerQuoteStream, openPriceStream } from "./stream.js";
+import { malformed } from "./errors.js";
+import { randomBytes } from "../platform/host.js";
+import type { PerpsBuilderCode, PerpsNativeOperations } from "./core-types.js";
+import type { WebSocketFactory } from "../transport/socket.js";
 
 /** The engine's WebSocket and the platform's socket to open it with. */
 export interface PerpsStreamUpstream {
@@ -17,19 +21,27 @@ export interface PerpsStreamUpstream {
 }
 
 /** `api` is `null` without the `perps` upstream: what asks the engine then rejects before any request, and what the chain alone answers still reads. */
-export function createPerpsNativeOperations(chain: ChainContext, registry: NetworkRegistry, api: PerpsApi | null, stream: PerpsStreamUpstream | null = null): PerpsNativeOperations {
-  // Two instances in one millisecond (two tabs) start apart.
-  let sequence = Math.floor(chain.clock() * 1_000) % 1_000;
+/** `builder`: the builder code every order this instance signs carries (`PerpsUpstreamOptions.builder`). */
+export function createPerpsNativeOperations(chain: ChainContext, registry: NetworkRegistry, api: PerpsApi | null, stream: PerpsStreamUpstream | null = null, builder?: PerpsBuilderCode): PerpsNativeOperations {
+  // Two instances signing with one key (two tabs) take a random offset into the millisecond, so their orders in one
+  // millisecond rarely share a nonce: a clock reads whole milliseconds and cannot set them apart. Each API key has
+  // nonces of its own in the engine, so instances signing with different keys never collide.
+  // A host with no CSPRNG falls back to `Math.random`: the offset keeps instances apart, it guards nothing.
+  const entropy = randomBytes(2);
+  const offset = entropy === null ? Math.floor(Math.random() * 1_000) : ((entropy[0] ?? 0) * 256 + (entropy[1] ?? 0)) % 1_000;
+  let last = 0;
   const deps: TradingDeps = {
     chain,
     registry,
     api,
-    // Per instance (ARCHITECTURE.md 5.6): the engine refuses a nonce an account's unexpired order already used, and a
-    // margin adjustment or a leverage whose nonce is not above the account's last of either. The clock's millisecond
-    // leads the number, so a later request's is the higher one.
+    builder,
+    // Per instance (ARCHITECTURE.md 5.6): the engine refuses a nonce an unexpired order of the signer's already used, and
+    // a margin adjustment or a leverage whose nonce is not above the signer's last of either; the owner and the browser's
+    // agent share the account's, and each API key has its own. The clock's millisecond leads the number and it never
+    // falls, so a later request's is the higher one.
     nonce: () => {
-      sequence = (sequence + 1) % 1_000;
-      return Math.floor(chain.clock()) * 1_000 + sequence;
+      last = Math.max(last + 1, Math.floor(chain.clock()) * 1_000 + offset);
+      return last;
     },
   };
   return {
@@ -45,6 +57,16 @@ export function createPerpsNativeOperations(chain: ChainContext, registry: Netwo
     streamPrices(events) {
       if (stream === null || registry.perps == null) return null;
       return openPriceStream(stream.webSocket, stream.url, deploymentOf(registry), events);
+    },
+    streamMakerQuotes(market, events) {
+      if (stream === null || registry.perps == null) return null;
+      return openMakerQuoteStream(stream.webSocket, stream.url, deploymentOf(registry), market, chain.clock, events);
+    },
+    async makerQuotes(market, options = {}) {
+      const started = chain.clock();
+      const quote = await apiOf(deps).makerQuotes(market, options);
+      if (quote.market !== market) throw malformed("v2/maker-quotes", "market", "does not match the requested market");
+      return makerQuotesOf(quote, deploymentOf(registry), Math.max(0, chain.clock() - started));
     },
     withPrices(markets, prices) {
       const nowMs = chain.clock();
@@ -69,9 +91,12 @@ export function createPerpsNativeOperations(chain: ChainContext, registry: Netwo
     previewFund: (request, options) => previewFund(deps, request, options),
     fund: (prepared, signer, options) => executeFund(deps, prepared, signer, options),
     enableTrading: (request, signer, options) => executeEnableTrading(deps, request, signer, options),
-    agents: (request, options) => readAgents(deps, request, options),
-    registerAgent: (request, signer, options) => executeRegisterAgent(deps, request, signer, options),
-    revokeAgent: (request, signer, options) => executeRevokeAgent(deps, request, signer, options),
+    apiKeys: (request, options) => readApiKeys(deps, request, options),
+    approveApiKey: (request, signer, options) => approveApiKey(deps, request, signer, options),
+    revokeApiKey: (request, signer, options) => revokeApiKey(deps, request, signer, options),
+    builders: (request, options) => readBuilders(deps, request, options),
+    builderEarnings: (request, options) => readBuilderEarnings(deps, request, options),
+    approveBuilderFee: (request, signer, options) => approveBuilderFee(deps, request, signer, options),
     withdraw: (request, signer, options) => executeWithdraw(deps, request, signer, options),
     requestExit: (request, signer, options) => executeRequestExit(deps, request, signer, options),
     cancelExit: (request, signer, options) => executeCancelExit(deps, request, signer, options),
